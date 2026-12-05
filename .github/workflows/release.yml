@@ -313,6 +313,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: '*-package'
           merge-multiple: true
 
       - name: Collect assets and checksums
