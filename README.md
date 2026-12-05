@@ -17,7 +17,8 @@
 
 ## 下载与发布
 
-- **最新版本**：[GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest)（全部版本：[releases](https://github.com/Azapp888/PersonaBot/releases)）
+- **最新版本（国内推荐）**：[AtomGit Releases](https://atomgit.com/Azapp_/PersonaBot/releases)（安装包下载更快）
+- **最新版本（GitHub）**：[GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest)（全部版本：[releases](https://github.com/Azapp888/PersonaBot/releases)）
 - **Docker 镜像**：`docker pull ghcr.io/azapp888/personabot:latest`（若镜像为私有，先执行 `docker login ghcr.io -u Azapp888`）
 - **发布产物**：
   - `personabot-<版本>-windows-x64.zip`：Windows 免安装包（内置 Node.js），解压后复制 `.env.example` 为 `.env`，再运行 `start.cmd`；
