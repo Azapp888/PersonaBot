@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
 import { CalendarClock, MessageCircle, Pencil, Plus, RefreshCw, Send, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { ConsistencyReport, Persona, PersonaCommand, ScheduleSegment, Skill } from "@/lib/types";
@@ -33,6 +34,21 @@ const emptyPersona: Persona = {
   updatedAt: 0,
 };
 
+/**
+ * V-13：模拟对话使用「每角色独立」的稳定身份，不再写死 sim-user。
+ * 请求同时固定 dryRun=true，服务端不会把模拟内容写进会话 / 统计 / 记忆，
+ * 因此这里只用于隔离记忆注入的读取路径，不会污染真实用户数据。
+ */
+function simUserId(personaId: string): string {
+  return `sim-${personaId}`;
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: unknown }).name;
+  return name === "AbortError" || name === "CanceledError";
+}
+
 export function PersonasPage() {
   const { push } = useToast();
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -46,6 +62,16 @@ export function PersonasPage() {
   const [simMessage, setSimMessage] = useState("");
   const [simReply, setSimReply] = useState("");
   const [simLoading, setSimLoading] = useState(false);
+  // V-13：模拟流必须可中止；关闭弹窗或切换角色时中断旧流，避免内容串台/继续写库。
+  const simAbort = useRef<AbortController | null>(null);
+
+  const stopSim = () => {
+    simAbort.current?.abort();
+    simAbort.current = null;
+    setSimLoading(false);
+  };
+
+  useEffect(() => () => stopSim(), []);
   const [schOpen, setSchOpen] = useState(false);
   const [schPersona, setSchPersona] = useState<Persona | null>(null);
   const [schSegments, setSchSegments] = useState<ScheduleSegment[]>([]);
@@ -118,20 +144,35 @@ export function PersonasPage() {
 
   const runSim = async () => {
     if (!simPersona || !simMessage) return;
+    stopSim();
+    const controller = new AbortController();
+    simAbort.current = controller;
     setSimLoading(true);
     setSimReply("");
     try {
-      await api.simulateStream(simPersona.id, "sim-user", simMessage, (event) => {
-        if (event.type === "delta") setSimReply(event.text);
-        else if (event.type === "done") setSimReply(event.reply);
-        else if (event.type === "stop") {
-          setSimReply((prev) => (prev ? `${prev}\n\n[已停止：${event.reason}]` : `[已停止：${event.reason}]`));
-        }
-      });
+      await api.simulateStream(
+        simPersona.id,
+        simUserId(simPersona.id),
+        simMessage,
+        (event) => {
+          if (simAbort.current !== controller) return; // 已经切换到新的模拟/关闭弹窗
+          if (event.type === "delta") setSimReply(event.text);
+          else if (event.type === "done") setSimReply(event.reply);
+          else if (event.type === "stop") {
+            setSimReply((prev) => (prev ? `${prev}\n\n[已停止：${event.reason}]` : `[已停止：${event.reason}]`));
+          }
+        },
+        controller.signal,
+      );
     } catch (err) {
-      setSimReply(`错误：${(err as Error).message}`);
+      if (!isAbortError(err) && simAbort.current === controller) {
+        setSimReply(`错误：${(err as Error).message}`);
+      }
     } finally {
-      setSimLoading(false);
+      if (simAbort.current === controller) {
+        simAbort.current = null;
+        setSimLoading(false);
+      }
     }
   };
 
@@ -192,6 +233,7 @@ export function PersonasPage() {
                   variant="ghost"
                   size="sm"
                   onClick={() => {
+                    stopSim();
                     setSimPersona(p);
                     setSimMessage("");
                     setSimReply("");
@@ -207,7 +249,10 @@ export function PersonasPage() {
                     setSchPersona(p);
                     setSchSegments([]);
                     setSchOpen(true);
-                    api.personaSchedule(p.id).then((s) => setSchSegments(s.segments ?? []));
+                    api
+                      .personaSchedule(p.id)
+                      .then((s) => setSchSegments(s.segments ?? []))
+                      .catch((err) => push((err as Error).message, "error"));
                   }}
                 >
                   <CalendarClock className="h-3.5 w-3.5" /> 日程
@@ -223,7 +268,11 @@ export function PersonasPage() {
                   variant="ghost"
                   size="sm"
                   onClick={() => {
-                    if (confirm(`确认删除角色「${p.name}」？相关记忆与会话也会被删除。`)) api.deletePersona(p.id).then(load);
+                    if (confirm(`确认删除角色「${p.name}」？相关记忆与会话也会被删除。`))
+                      api
+                        .deletePersona(p.id)
+                        .then(load)
+                        .catch((err) => push((err as Error).message, "error"));
                   }}
                   aria-label="删除"
                 >
@@ -436,7 +485,15 @@ export function PersonasPage() {
         </div>
       </Modal>
 
-      <Modal open={simOpen} onClose={() => setSimOpen(false)} title={`模拟对话 · ${simPersona?.name ?? ""}`} size="lg">
+      <Modal
+        open={simOpen}
+        onClose={() => {
+          stopSim();
+          setSimOpen(false);
+        }}
+        title={`模拟对话 · ${simPersona?.name ?? ""}`}
+        size="lg"
+      >
         <div className="space-y-3">
           <p className="text-[12px] leading-relaxed text-muted">
             在本地直接与该角色对话，验证人格提示词、记忆注入与当前分配的模型（不需要 QQ 凭据）。

@@ -28,10 +28,12 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   size?: ButtonSize;
 }
 
+/** Ruled call-sheet button. Defaults to type="button" so it never submits a surrounding form by accident. */
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant = "default", size = "default", ...props }, ref) => (
+  ({ className, variant = "default", size = "default", type = "button", ...props }, ref) => (
     <button
       ref={ref}
+      type={type}
       className={cn(
         "inline-flex items-center justify-center gap-2 rounded font-mono text-[13px] font-medium uppercase tracking-[0.06em] transition-colors",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-paper",

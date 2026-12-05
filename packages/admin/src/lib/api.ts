@@ -22,6 +22,8 @@ import type {
   ScheduleSegment,
   SearchPreset,
   SearchProviderRecord,
+  SetupPreset,
+  SetupStatus,
   Skill,
   SystemLogPage,
   SystemTime,
@@ -31,23 +33,11 @@ import type {
   WebSearchResult,
 } from "./types";
 
-const TOKEN_KEY = "pb_token";
-
 export type SimulateStreamEvent =
   | { type: "delta"; text: string; delta: string; ttftMs?: number }
   | { type: "first-bubble"; text: string; atMs: number }
   | { type: "done"; reply: string }
   | { type: "stop"; reason: string };
-
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
-}
-export function setToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-}
-export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
-}
 
 export class ApiError extends Error {
   constructor(
@@ -67,9 +57,8 @@ function toQuery(params: object): string {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // 只使用 httpOnly cookie 会话：JWT 不再写入 localStorage，避免任意 XSS 直接取走整串凭据。
   const headers: Record<string, string> = {};
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
   const res = await fetch(path, {
@@ -80,7 +69,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
 
   if (res.status === 401) {
-    clearToken();
     window.dispatchEvent(new Event("pb:unauthorized"));
     throw new ApiError(401, "未登录或会话已过期");
   }
@@ -107,20 +95,27 @@ export const api = {
   logout: () => request<{ ok: boolean }>("POST", "/api/auth/logout"),
   me: () => request<{ username: string }>("GET", "/api/auth/me"),
 
+  // 初始化引导（安装完成后直接进入）
+  setupProbe: () => request<{ initialized: boolean }>("GET", "/api/setup/probe"),
+  setupStatus: () => request<SetupStatus>("GET", "/api/setup/status"),
+  setupPresets: () => request<{ items: SetupPreset[] }>("GET", "/api/setup/presets"),
+  beginSetup: () => request<SetupStatus>("POST", "/api/setup/begin"),
+  completeSetup: () => request<SetupStatus>("POST", "/api/setup/complete"),
+  restartSetup: () => request<SetupStatus>("POST", "/api/setup/restart"),
+
   // dashboard / stats
   dashboard: () => request<DashboardData>("GET", "/api/stats/dashboard"),
   budget: () => request<BudgetStatus>("GET", "/api/stats/budget"),
-  trends: (days = 14) => request<TrendPoint[]>("GET", `/api/stats/trends?days=${days}`),
-  personaTrends: (id: string, days = 14) => request<TrendPoint[]>("GET", `/api/stats/persona/${id}?days=${days}`),
-  recentMessages: (limit = 50) => request<any[]>("GET", `/api/stats/messages?limit=${limit}`),
+  trends: (days = 14) => request<TrendPoint[]>("GET", `/api/stats/trends?${toQuery({ days })}`),
+  personaTrends: (id: string, days = 14) =>
+    request<TrendPoint[]>("GET", `/api/stats/persona/${encodeURIComponent(id)}?${toQuery({ days })}`),
+  recentMessages: (limit = 50) => request<any[]>("GET", `/api/stats/messages?${toQuery({ limit })}`),
 
   // logs
   logs: (params: LogFilterParams & { limit?: number; offset?: number }) =>
     request<LogPage>("GET", `/api/logs?${toQuery(params)}`),
   exportLogs: async (format: "json" | "md", params: LogFilterParams) => {
-    const token = getToken();
     const res = await fetch(`/api/logs/export?${toQuery({ ...params, format })}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: "include",
     });
     if (!res.ok) throw new ApiError(res.status, "导出失败");
@@ -139,9 +134,7 @@ export const api = {
   eventLogs: (params: EventLogFilterParams & { limit?: number; offset?: number }) =>
     request<SystemLogPage>("GET", `/api/logs/events?${toQuery(params)}`),
   exportEventLogs: async (format: "json" | "md", params: EventLogFilterParams) => {
-    const token = getToken();
     const res = await fetch(`/api/logs/events/export?${toQuery({ ...params, format })}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: "include",
     });
     if (!res.ok) throw new ApiError(res.status, "导出失败");
@@ -184,29 +177,38 @@ export const api = {
   bots: () => request<Bot[]>("GET", "/api/bots"),
   botStatus: () => request<Bot[]>("GET", "/api/bots/status"),
   createBot: (data: Partial<Bot> & { clientSecret?: string }) => request<Bot>("POST", "/api/bots", data),
-  updateBot: (id: string, data: any) => request<Bot>("PUT", `/api/bots/${id}`, data),
-  toggleBot: (id: string) => request<Bot>("POST", `/api/bots/${id}/toggle`),
-  restartBot: (id: string) => request<{ ok: boolean }>("POST", `/api/bots/${id}/restart`),
-  deleteBot: (id: string) => request<{ ok: boolean }>("DELETE", `/api/bots/${id}`),
+  updateBot: (id: string, data: any) => request<Bot>("PUT", `/api/bots/${encodeURIComponent(id)}`, data),
+  toggleBot: (id: string) => request<Bot>("POST", `/api/bots/${encodeURIComponent(id)}/toggle`),
+  restartBot: (id: string) => request<{ ok: boolean }>("POST", `/api/bots/${encodeURIComponent(id)}/restart`),
+  deleteBot: (id: string) => request<{ ok: boolean }>("DELETE", `/api/bots/${encodeURIComponent(id)}`),
 
   // search providers
   searchProviders: () => request<{ presets: SearchPreset[]; providers: SearchProviderRecord[] }>("GET", "/api/search/providers"),
   createSearchProvider: (data: { vendor: string; apiKey?: string; apiBase?: string; model?: string; enabled?: boolean }) =>
     request<SearchProviderRecord>("POST", "/api/search/providers", data),
   updateSearchProvider: (id: string, data: { apiKey?: string; apiBase?: string | null; model?: string | null; enabled?: boolean }) =>
-    request<SearchProviderRecord>("PUT", `/api/search/providers/${id}`, data),
-  deleteSearchProvider: (id: string) => request<{ ok: boolean }>("DELETE", `/api/search/providers/${id}`),
+    request<SearchProviderRecord>("PUT", `/api/search/providers/${encodeURIComponent(id)}`, data),
+  deleteSearchProvider: (id: string) => request<{ ok: boolean }>("DELETE", `/api/search/providers/${encodeURIComponent(id)}`),
   testSearchProvider: (id: string, query?: string) =>
-    request<{ ok: boolean; results?: WebSearchResult[]; message?: string }>("POST", `/api/search/providers/${id}/test`, { query }),
+    request<{ ok: boolean; results?: WebSearchResult[]; message?: string }>(
+      "POST",
+      `/api/search/providers/${encodeURIComponent(id)}/test`,
+      { query },
+    ),
 
   // personas
   personas: () => request<Persona[]>("GET", "/api/personas"),
   createPersona: (data: Partial<Persona>) => request<Persona>("POST", "/api/personas", data),
-  updatePersona: (id: string, data: Partial<Persona>) => request<Persona>("PUT", `/api/personas/${id}`, data),
-  deletePersona: (id: string) => request<{ ok: boolean }>("DELETE", `/api/personas/${id}`),
-  personaConsistency: (id: string) => request<ConsistencyReport>("GET", `/api/personas/${id}/consistency`),
+  updatePersona: (id: string, data: Partial<Persona>) =>
+    request<Persona>("PUT", `/api/personas/${encodeURIComponent(id)}`, data),
+  deletePersona: (id: string) => request<{ ok: boolean }>("DELETE", `/api/personas/${encodeURIComponent(id)}`),
+  personaConsistency: (id: string) =>
+    request<ConsistencyReport>("GET", `/api/personas/${encodeURIComponent(id)}/consistency`),
   simulate: (id: string, userId: string, message: string) =>
-    request<{ reply: string; usage: any; painting?: any }>("POST", `/api/personas/${id}/simulate`, { userId, message }),
+    request<{ reply: string; usage: any; painting?: any }>("POST", `/api/personas/${encodeURIComponent(id)}/simulate`, {
+      userId,
+      message,
+    }),
   simulateStream: async (
     id: string,
     userId: string,
@@ -215,13 +217,12 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<void> => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
-    const token = getToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`/api/personas/${id}/simulate/stream`, {
+    const res = await fetch(`/api/personas/${encodeURIComponent(id)}/simulate/stream`, {
       method: "POST",
       headers,
       credentials: "include",
-      body: JSON.stringify({ userId, message }),
+      // dryRun: 模拟对话不写会话 / 统计 / 记忆，避免污染真实数据
+      body: JSON.stringify({ userId, message, dryRun: true }),
       signal,
     });
     if (!res.ok || !res.body) {
@@ -253,12 +254,17 @@ export const api = {
       }
     }
   },
-  personaSchedule: (id: string, date?: string) =>
-    request<PersonaSchedule>("GET", `/api/personas/${id}/schedule${date ? `?date=${date}` : ""}`),
+  personaSchedule: (id: string, date?: string) => {
+    const qs = toQuery({ date });
+    return request<PersonaSchedule>(
+      "GET",
+      `/api/personas/${encodeURIComponent(id)}/schedule${qs ? `?${qs}` : ""}`,
+    );
+  },
   generatePersonaSchedule: (id: string, date?: string) =>
-    request<PersonaSchedule>("POST", `/api/personas/${id}/schedule/generate`, { date }),
+    request<PersonaSchedule>("POST", `/api/personas/${encodeURIComponent(id)}/schedule/generate`, { date }),
   updatePersonaSchedule: (id: string, date: string, segments: ScheduleSegment[]) =>
-    request<PersonaSchedule>("PUT", `/api/personas/${id}/schedule`, { date, segments }),
+    request<PersonaSchedule>("PUT", `/api/personas/${encodeURIComponent(id)}/schedule`, { date, segments }),
 
   // models
   models: () => request<ModelRecord[]>("GET", "/api/models"),
@@ -298,13 +304,18 @@ export const api = {
     enabled?: boolean;
     supportsVision?: boolean;
   }) => request<{ ok: boolean; created: ModelRecord[]; skipped: string[]; reusedKey?: boolean }>("POST", "/api/models/batch", data),
-  updateModel: (id: string, data: any) => request<ModelRecord>("PUT", `/api/models/${id}`, data),
-  deleteModel: (id: string) => request<{ ok: boolean }>("DELETE", `/api/models/${id}`),
-  testModel: (id: string) => request<{ ok: boolean; reply?: string; message?: string }>("POST", `/api/models/${id}/test`),
+  updateModel: (id: string, data: any) => request<ModelRecord>("PUT", `/api/models/${encodeURIComponent(id)}`, data),
+  deleteModel: (id: string) => request<{ ok: boolean }>("DELETE", `/api/models/${encodeURIComponent(id)}`),
+  testModel: (id: string) =>
+    request<{ ok: boolean; reply?: string; message?: string }>("POST", `/api/models/${encodeURIComponent(id)}/test`),
   discoverModels: (data: { provider: string; apiKey?: string; apiBase?: string }) =>
     request<{ ok: boolean; models: DiscoveredModel[]; reusedKey?: boolean }>("POST", "/api/models/discover", data),
   discoverModelById: (id: string, data: { provider?: string; apiKey?: string; apiBase?: string }) =>
-    request<{ ok: boolean; models: DiscoveredModel[]; reusedKey?: boolean }>("POST", `/api/models/${id}/discover`, data),
+    request<{ ok: boolean; models: DiscoveredModel[]; reusedKey?: boolean }>(
+      "POST",
+      `/api/models/${encodeURIComponent(id)}/discover`,
+      data,
+    ),
   scanVision: (data?: { onlyEnabled?: boolean; probe?: boolean; persist?: boolean; fresh?: boolean }) =>
     request<{
       ok: boolean;
@@ -328,8 +339,8 @@ export const api = {
 
   // memories
   memories: (personaId: string, userId?: string) =>
-    request<Memory[]>("GET", `/api/memories?personaId=${personaId}${userId ? `&userId=${encodeURIComponent(userId)}` : ""}`),
-  memoryUsers: (personaId: string) => request<string[]>("GET", `/api/memories/users?personaId=${personaId}`),
+    request<Memory[]>("GET", `/api/memories?${toQuery({ personaId, userId })}`),
+  memoryUsers: (personaId: string) => request<string[]>("GET", `/api/memories/users?${toQuery({ personaId })}`),
   memoryTimeline: (params: {
     personaId: string;
     userId?: string;
@@ -343,16 +354,17 @@ export const api = {
   }) => request<MemoryTimeline>("GET", `/api/memories/timeline?${toQuery(params)}`),
   triggerMemory: (personaId: string, userId: string, type: string) =>
     request<{ ok: boolean; content?: string; message?: string }>("POST", "/api/memories/trigger", { personaId, userId, type }),
-  updateMemory: (id: string, content: string) => request<{ ok: boolean }>("PUT", `/api/memories/${id}`, { content }),
+  updateMemory: (id: string, content: string) =>
+    request<{ ok: boolean }>("PUT", `/api/memories/${encodeURIComponent(id)}`, { content }),
   updateMemoryMeta: (id: string, patch: { content?: string; importance?: number; pinned?: boolean; kind?: string }) =>
-    request<{ ok: boolean }>("PUT", `/api/memories/${id}`, patch),
-  deleteMemory: (id: string) => request<{ ok: boolean }>("DELETE", `/api/memories/${id}`),
+    request<{ ok: boolean }>("PUT", `/api/memories/${encodeURIComponent(id)}`, patch),
+  deleteMemory: (id: string) => request<{ ok: boolean }>("DELETE", `/api/memories/${encodeURIComponent(id)}`),
   memoryFiles: (personaId: string, userId: string) =>
-    request<string[]>("GET", `/api/memories/files?personaId=${personaId}&userId=${encodeURIComponent(userId)}`),
+    request<string[]>("GET", `/api/memories/files?${toQuery({ personaId, userId })}`),
   memoryFile: (personaId: string, userId: string, name: string) =>
     request<{ name: string; content: string; userEdited: boolean; appendEnabled: boolean }>(
       "GET",
-      `/api/memories/file?personaId=${personaId}&userId=${encodeURIComponent(userId)}&name=${encodeURIComponent(name)}`,
+      `/api/memories/file?${toQuery({ personaId, userId, name })}`,
     ),
   saveMemoryFile: (personaId: string, userId: string, name: string, content: string) =>
     request<{ ok: boolean; name: string; userEdited: boolean }>("PUT", "/api/memories/file", {
@@ -397,21 +409,23 @@ export const api = {
   createAppUser: (data: { externalId: string; displayName?: string; note?: string; enabled?: boolean }) =>
     request<AppUser>("POST", "/api/app-users", data),
   updateAppUser: (id: string, data: { displayName?: string; note?: string; enabled?: boolean }) =>
-    request<AppUser>("PUT", `/api/app-users/${id}`, data),
-  deleteAppUser: (id: string) => request<{ ok: boolean }>("DELETE", `/api/app-users/${id}`),
+    request<AppUser>("PUT", `/api/app-users/${encodeURIComponent(id)}`, data),
+  deleteAppUser: (id: string) => request<{ ok: boolean }>("DELETE", `/api/app-users/${encodeURIComponent(id)}`),
   apiKeys: () => request<ApiKey[]>("GET", "/api/api-keys"),
   createApiKey: (data: { name: string; personaId: string; userId: string; enabled?: boolean }) =>
     request<{ key: ApiKey; plaintext: string }>("POST", "/api/api-keys", data),
   updateApiKey: (id: string, data: { name?: string; personaId?: string; userId?: string; enabled?: boolean }) =>
-    request<ApiKey>("PUT", `/api/api-keys/${id}`, data),
-  deleteApiKey: (id: string) => request<{ ok: boolean }>("DELETE", `/api/api-keys/${id}`),  systemInfo: () => request<any>("GET", "/api/system/info"),
+    request<ApiKey>("PUT", `/api/api-keys/${encodeURIComponent(id)}`, data),
+  deleteApiKey: (id: string) => request<{ ok: boolean }>("DELETE", `/api/api-keys/${encodeURIComponent(id)}`),
+  systemInfo: () => request<any>("GET", "/api/system/info"),
   systemTime: () => request<SystemTime>("GET", "/api/system/time"),
 
   // skills
   skills: () => request<Skill[]>("GET", "/api/skills"),
   createSkill: (data: Partial<Skill>) => request<Skill>("POST", "/api/skills", data),
-  updateSkill: (id: string, data: Partial<Skill>) => request<Skill>("PUT", `/api/skills/${id}`, data),
-  deleteSkill: (id: string) => request<{ ok: boolean }>("DELETE", `/api/skills/${id}`),
+  updateSkill: (id: string, data: Partial<Skill>) =>
+    request<Skill>("PUT", `/api/skills/${encodeURIComponent(id)}`, data),
+  deleteSkill: (id: string) => request<{ ok: boolean }>("DELETE", `/api/skills/${encodeURIComponent(id)}`),
   syncSkills: (repoUrl?: string, token?: string) =>
     request<{ updated: number; errors: string[] }>("POST", "/api/skills/sync", { repoUrl, token }),
 

@@ -7,6 +7,7 @@ import { logger } from "./logger";
 import { registerAuth } from "./auth/plugin";
 import { registerApiKeyAuth } from "./auth/api-key";
 import { authRoutes } from "./routes/auth";
+import { setupRoutes } from "./routes/setup";
 import { botRoutes } from "./routes/bots";
 import { personaRoutes } from "./routes/personas";
 import { modelRoutes } from "./routes/models";
@@ -63,28 +64,60 @@ export async function buildApp(): Promise<FastifyInstance> {
     reply.header("X-Frame-Options", "DENY");
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("X-XSS-Protection", "0");
+    // CSP：管理后台是自托管 SPA（脚本/样式均来自同源构建产物），
+    // 因此可以收紧到 self；内联样式属性仍需 style-src 的 unsafe-inline，图片允许 data: 与外链头像。
+    reply.header(
+      "Content-Security-Policy",
+      [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob: https:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join("; "),
+    );
     if (config.isProd) {
       reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
     return payload;
   });
 
-  // 统一错误处理：避免向客户端泄露堆栈 / 内部细节
+  // 统一错误处理：不向客户端泄露堆栈 / 内部细节
   app.setErrorHandler((error, request, reply) => {
     const status = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
     if (status >= 500) {
       logger.error({ err: error.message, url: request.url }, "request failed");
+      return reply.code(status).send({ error: "internal_error", message: "服务器内部错误" });
     }
-    reply.code(status).send({
-      error: status >= 500 ? "internal_error" : "request_error",
-      message: status >= 500 ? "服务器内部错误" : error.message,
-    });
+    // 4xx 也不回显原始 message：它可能带绝对路径、上游返回片段或 SQL 细节
+    logger.warn({ err: error.message, url: request.url, status }, "request rejected");
+    const message =
+      status === 400
+        ? "请求参数有误"
+        : status === 401
+          ? "未登录或会话已过期"
+          : status === 403
+            ? "没有权限执行该操作"
+            : status === 404
+              ? "资源不存在"
+              : status === 413
+                ? "请求内容过大"
+                : status === 429
+                  ? "请求过于频繁，请稍后再试"
+                  : "请求未能完成";
+    return reply.code(status).send({ error: "request_error", message });
   });
 
   await registerAuth(app);
   await registerApiKeyAuth(app);
 
   await app.register(authRoutes);
+  await app.register(setupRoutes);
   await app.register(openApiRoutes);
   await app.register(openApiAdminRoutes);
   await app.register(botRoutes);

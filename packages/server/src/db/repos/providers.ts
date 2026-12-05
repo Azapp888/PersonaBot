@@ -72,11 +72,13 @@ export const providerRepo = {
       );
     return this.find(id)!;
   },
-  update(id: string, input: Partial<ProviderInput>): ProviderRecord | null {
+  update(id: string, input: Partial<ProviderInput> & { clearApiKey?: boolean }): ProviderRecord | null {
     const current = this.find(id);
     if (!current) return null;
-    const nextKey =
-      input.apiKey !== undefined && input.apiKey !== null && input.apiKey !== ""
+    // clearApiKey 用于「地址换到新主机」时主动清除旧凭据，避免把 Key 带去新域名。
+    const nextKey = input.clearApiKey
+      ? null
+      : input.apiKey !== undefined && input.apiKey !== null && input.apiKey !== ""
         ? encryptSecret(input.apiKey)
         : current.apiKey;
     this.db()

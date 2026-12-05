@@ -1,6 +1,6 @@
 import { config } from "../config";
 import { settingRepo } from "../db/repos/settings";
-import { decryptSecret, encryptSecret } from "../utils/crypto";
+import { encryptSecret, tryDecryptSecret } from "../utils/crypto";
 import type { AppSettings } from "../types";
 
 /**
@@ -73,6 +73,29 @@ function defaultSettings(): AppSettings {
 
 type SettingKey = keyof AppSettings;
 
+/** 允许写入的字段白名单（= AppSettings 的键）。设置接口据此拒绝任意字段落库。 */
+export function settingKeys(): string[] {
+  return Object.keys(defaultSettings());
+}
+
+/** 字段类型校验：按默认值的类型判断，拒绝把对象/数组塞进标量配置。 */
+export function coerceSettingValue(key: string, value: unknown): string | null {
+  if (!(settingKeys() as string[]).includes(key)) return null;
+  const fallback = (defaultSettings() as any)[key];
+  if (typeof fallback === "number") {
+    const n = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(n) ? String(n) : null;
+  }
+  if (typeof fallback === "boolean") {
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (value === "true" || value === "1") return "true";
+    if (value === "false" || value === "0") return "false";
+    return null;
+  }
+  if (typeof value === "string") return value;
+  return null;
+}
+
 function coerce<K extends SettingKey>(key: K, raw: string): AppSettings[K] {
   const fallback = defaultSettings()[key];
   if (typeof fallback === "number") {
@@ -95,7 +118,7 @@ export const settingsService = {
       }
     }
     for (const key of SENSITIVE_SETTING_KEYS) {
-      if (result[key]) result[key] = decryptSecret(result[key]);
+      if (result[key]) result[key] = tryDecryptSecret(result[key], { setting: key });
     }
     return result;
   },

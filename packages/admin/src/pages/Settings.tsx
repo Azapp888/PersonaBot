@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Download, Play, RefreshCw, Save, Server } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Download, Play, RefreshCw, Save, Server, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
+import { useSetup } from "@/lib/setup";
 import type { AppSettings, ModelRecord, UpdateInfo, UpdateResult } from "@/lib/types";
 import {
   Badge,
@@ -118,6 +120,8 @@ function offsetLabel(ts: number, tz?: string): string {
 
 export function SettingsPage() {
   const { push } = useToast();
+  const navigate = useNavigate();
+  const { restart: restartSetup, status: setupStatus } = useSetup();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [models, setModels] = useState<ModelRecord[]>([]);
   const [info, setInfo] = useState<any>(null);
@@ -156,6 +160,16 @@ export function SettingsPage() {
   }, []);
 
   const set = (patch: Partial<AppSettings>) => setSettings((s) => (s ? { ...s, ...patch } : s));
+
+  /** 重新走一遍初始化引导：只重置引导状态，不动已配好的模型与角色。 */
+  const rerunSetup = async () => {
+    try {
+      await restartSetup();
+      navigate("/setup");
+    } catch (err) {
+      push((err as Error).message);
+    }
+  };
 
   const save = async () => {
     if (!settings) return;
@@ -425,7 +439,7 @@ export function SettingsPage() {
               onChange={(e) => set({ fileMaxBytes: Number(e.target.value) })}
             />
           </Field>
-          <Field label="Shell 触发前缀" hint="用户在聊天中以此前缀开头的消息会被直接当作 shell 命令执行，默认 /sh">
+          <Field label="Shell 触发前缀" hint="用户消息以此前缀开头时直接执行 shell 命令；留空则关闭该入口">
             <Input
               value={settings.agentShellPrefix}
               onChange={(e) => set({ agentShellPrefix: e.target.value })}
@@ -446,14 +460,17 @@ export function SettingsPage() {
             />
           </Field>
           <div className="md:col-span-2">
-            <Label>命令白名单用户</Label>
+            <Label>命令白名单用户（必填）</Label>
             <textarea
               className="mt-1 min-h-[72px] w-full border border-rule bg-field px-3 py-2 text-[13px] text-ink outline-none placeholder:text-muted focus-visible:border-stamp focus-visible:ring-1 focus-visible:ring-stamp/40"
-              placeholder="允许执行服务器命令的 QQ 号，每行一个；留空则不限制"
+              placeholder="允许执行服务器命令的 QQ 号，每行一个，例如：&#10;123456789"
               value={settings.agentShellAllowedUsers}
               onChange={(e) => set({ agentShellAllowedUsers: e.target.value })}
             />
-            <p className="mt-1 text-[12px] text-muted">留空表示所有与 Bot 对话的用户都可触发命令前缀。</p>
+            <p className="mt-1 text-[12px] leading-relaxed text-muted">
+              留空表示<strong className="font-medium text-ink">不开放</strong>：任何用户都无法触发命令前缀或让模型调用 shell 工具。
+              只有列在这里的 QQ 号才会被授权，命令执行结果会直接回发到聊天窗口。
+            </p>
           </div>
         </CardContent>
       </Card>
@@ -705,12 +722,39 @@ export function SettingsPage() {
             <Button variant="outline" className="w-full sm:w-auto" onClick={runProactive}>
               <Play className="h-3.5 w-3.5" /> 立即执行主动消息
             </Button>
-            <Button variant="outline" className="w-full sm:w-auto" onClick={() => api.refreshTokens().then(() => push("已刷新 Token"))}>
+            <Button
+              variant="outline"
+              className="w-full sm:w-auto"
+              onClick={() =>
+                api
+                  .refreshTokens()
+                  .then(() => push("已刷新 Token"))
+                  .catch((err) => push((err as Error).message, "error"))
+              }
+            >
               <RefreshCw className="h-3.5 w-3.5" /> 刷新所有 Token
             </Button>
-            <Button variant="outline" className="w-full sm:w-auto" onClick={() => api.reloadBots().then(() => push("已重载 Bot 网关"))}>
+            <Button
+              variant="outline"
+              className="w-full sm:w-auto"
+              onClick={() =>
+                api
+                  .reloadBots()
+                  .then(() => push("已重载 Bot 网关"))
+                  .catch((err) => push((err as Error).message, "error"))
+              }
+            >
               <Server className="h-3.5 w-3.5" /> 重载 Bot 网关
             </Button>
+            <Button variant="outline" className="w-full sm:w-auto" onClick={rerunSetup}>
+              <Sparkles className="h-3.5 w-3.5" /> 重新运行初始化引导
+            </Button>
+          </div>
+          <div className="call-label">
+            初始化引导：
+            {setupStatus?.initialized
+              ? `已完成${setupStatus.completedAt ? ` · ${new Date(setupStatus.completedAt).toLocaleString()}` : ""}`
+              : "未完成"}
           </div>
         </CardContent>
       </Card>

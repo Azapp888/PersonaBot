@@ -153,7 +153,17 @@ export function BotsPage() {
         <CardHeader>
           <CardTitle>Bot 列表</CardTitle>
           <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={() => api.reloadBots().then(load).then(() => push("已重载网关"))}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                api
+                  .reloadBots()
+                  .then(load)
+                  .then(() => push("已重载网关"))
+                  .catch((err) => push((err as Error).message, "error"))
+              }
+            >
               <RefreshCw className="h-3.5 w-3.5" /> 重载
             </Button>
             <Button size="sm" onClick={openCreate}>
@@ -194,7 +204,15 @@ export function BotsPage() {
                       {bot.lastError && <div className="mt-1 font-mono text-[10.5px] text-alert">{bot.lastError}</div>}
                     </td>
                     <td className="px-4 py-3">
-                      <Switch checked={bot.enabled} onCheckedChange={() => api.toggleBot(bot.id).then(load)} />
+                      <Switch
+                        checked={bot.enabled}
+                        onCheckedChange={() =>
+                          api
+                            .toggleBot(bot.id)
+                            .then(load)
+                            .catch((err) => push((err as Error).message, "error"))
+                        }
+                      />
                     </td>
                     <td className="px-4 py-3">
                       {bot.agentEnabled ? (
@@ -222,7 +240,17 @@ export function BotsPage() {
                     <td className="px-4 py-3 font-mono text-[11px] text-muted">{formatDateTime(bot.tokenExpiresAt)}</td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1">
-                        <Button variant="ghost" size="sm" onClick={() => api.restartBot(bot.id).then(() => push("重启中"))} aria-label="重启">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            api
+                              .restartBot(bot.id)
+                              .then(() => push("重启中"))
+                              .catch((err) => push((err as Error).message, "error"))
+                          }
+                          aria-label="重启"
+                        >
                           <RotateCw className="h-3.5 w-3.5" />
                         </Button>
                         <Button variant="ghost" size="sm" onClick={() => openEdit(bot)}>
@@ -232,7 +260,11 @@ export function BotsPage() {
                           variant="ghost"
                           size="sm"
                           onClick={() => {
-                            if (confirm(`确认删除 Bot「${bot.name}」？`)) api.deleteBot(bot.id).then(load);
+                            if (confirm(`确认删除 Bot「${bot.name}」？`))
+                              api
+                                .deleteBot(bot.id)
+                                .then(load)
+                                .catch((err) => push((err as Error).message, "error"));
                           }}
                           aria-label="删除"
                         >

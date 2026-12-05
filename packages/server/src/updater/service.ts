@@ -352,8 +352,15 @@ export async function applyUpdate(): Promise<UpdateResult> {
     return { ok: false, mode, steps, message: `拉取代码失败：${pullRes.stderr || pullRes.stdout}`, previousCommit, newCommit: previousCommit, restartRequired: false, guidance: null };
   }
 
-  const installRes = await run("pnpm install --frozen-lockfile || pnpm install", root, 300000);
-  steps.push({ name: "安装依赖", ok: installRes.ok, output: installRes.stdout + (installRes.stderr ? `\n${installRes.stderr}` : "") });
+  // 供应链风险：`git pull` 拉下来的依赖与构建脚本会在同一进程权限下执行。
+  // 因此这里用 `--ignore-scripts` 关闭依赖的 postinstall（一次性供应链 RCE 的主要入口），
+  // 并只构建本项目自身的 TypeScript / Vite 产物。需要原生模块时请在宿主机手动安装。
+  const installRes = await run("pnpm install --frozen-lockfile --ignore-scripts", root, 300000);
+  steps.push({
+    name: "安装依赖（--ignore-scripts，跳过依赖生命周期脚本）",
+    ok: installRes.ok,
+    output: installRes.stdout + (installRes.stderr ? `\n${installRes.stderr}` : ""),
+  });
   if (!installRes.ok) {
     return { ok: false, mode, steps, message: "依赖安装失败，代码已更新但需手动处理。", previousCommit, newCommit: previousCommit, restartRequired: true, guidance: null };
   }

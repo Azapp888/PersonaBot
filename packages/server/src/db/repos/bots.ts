@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { getDb } from "../index";
 import type { Bot } from "../../types";
 import { newId, now } from "../../utils/id";
-import { decryptSecret, encryptSecret } from "../../utils/crypto";
+import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
 
 const PROACTIVE_MAX_LIMIT = 10;
 
@@ -142,6 +142,6 @@ export const botRepo = {
     this.db().prepare(`DELETE FROM bots WHERE id = ?`).run(id);
   },
   decryptedSecret(bot: Bot): string {
-    return decryptSecret(bot.clientSecret);
+    return tryDecryptSecret(bot.clientSecret, { botId: bot.id });
   },
 };

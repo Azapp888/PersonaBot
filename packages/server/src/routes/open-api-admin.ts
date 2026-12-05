@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { apiKeyRepo } from "../db/repos/api-keys";
 import { appUserRepo } from "../db/repos/app-users";
 import { personaRepo } from "../db/repos/personas";
+import { assertSafePathSegment } from "../memory/service";
+import { auditFromRequest } from "../audit/log";
 
 /**
  * 开放 API 的管理端接口：签发 / 停用密钥，以及维护外部用户。
@@ -35,6 +37,12 @@ export async function openApiAdminRoutes(app: FastifyInstance): Promise<void> {
     if (!externalId) return reply.code(400).send({ error: "bad_request", message: "externalId 必填" });
     if (!/^[\w.:@-]{1,128}$/.test(externalId)) {
       return reply.code(400).send({ error: "bad_request", message: "externalId 只能包含字母、数字、_ . : @ -，长度 1-128" });
+    }
+    // externalId 会直接作为 userId 参与记忆目录拼接：`.` / `..` 之类的相对路径必须挡在入口
+    try {
+      assertSafePathSegment(externalId, "externalId");
+    } catch (err) {
+      return reply.code(400).send({ error: "bad_request", message: (err as Error).message });
     }
     if (appUserRepo.findByExternalId(externalId)) {
       return reply.code(409).send({ error: "conflict", message: "该用户标识已存在" });
@@ -106,6 +114,7 @@ export async function openApiAdminRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: "bad_request", message: "用户不存在，请先在用户管理中创建" });
     }
     const created = apiKeyRepo.create({ name, personaId, userId, enabled: body?.enabled !== false });
+    auditFromRequest(request, "api_key.create", created.key.id, { name, personaId, userId });
     return {
       key: created.key,
       // 明文只在这里返回一次，前端应提示用户立即保存
@@ -135,8 +144,10 @@ export async function openApiAdminRoutes(app: FastifyInstance): Promise<void> {
 
   app.delete("/api/api-keys/:id", auth, async (request, reply) => {
     const { id } = request.params as { id: string };
-    if (!apiKeyRepo.find(id)) return reply.code(404).send({ error: "not_found" });
+    const existing = apiKeyRepo.find(id);
+    if (!existing) return reply.code(404).send({ error: "not_found" });
     apiKeyRepo.remove(id);
+    auditFromRequest(request, "api_key.delete", id, { name: existing.name, personaId: existing.personaId });
     return { ok: true };
   });
 }

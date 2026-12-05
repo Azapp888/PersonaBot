@@ -7,6 +7,8 @@ import type { StreamEvent } from "../pipeline/stream-events";
 import { buildStablePrefix } from "../persona/prompt";
 import { checkPersonaConsistency } from "../persona/consistency";
 import { generateDailySchedule } from "../memory/schedule";
+import { assertSafePathSegment } from "../memory/service";
+import { auditFromRequest } from "../audit/log";
 import { formatDate } from "../utils/id";
 import type { ScheduleSegment } from "../types";
 
@@ -70,6 +72,7 @@ export async function personaRoutes(app: FastifyInstance): Promise<void> {
     const body = request.body as any;
     if (!body?.name) return reply.code(400).send({ error: "bad_request", message: "name 必填" });
     const persona = personaRepo.create(body);
+    auditFromRequest(request, "persona.create", persona.id, { name: persona.name });
     return persona;
   });
 
@@ -78,12 +81,15 @@ export async function personaRoutes(app: FastifyInstance): Promise<void> {
     const body = request.body as any;
     const persona = personaRepo.update(id, body);
     if (!persona) return reply.code(404).send({ error: "not_found" });
+    auditFromRequest(request, "persona.update", id, { name: persona.name });
     return persona;
   });
 
   app.delete("/api/personas/:id", { preHandler: [app.authenticate] }, async (request) => {
     const { id } = request.params as { id: string };
+    const existing = personaRepo.find(id);
     personaRepo.remove(id);
+    auditFromRequest(request, "persona.delete", id, { name: existing?.name ?? null });
     return { ok: true };
   });
 
@@ -124,21 +130,33 @@ export async function personaRoutes(app: FastifyInstance): Promise<void> {
   // 本地模拟（流式）：SSE 推送 delta / first-bubble / done / stop，前端可即时显示并感知中断。
   app.post("/api/personas/:id/simulate/stream", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as { userId?: string; message?: string } | undefined;
+    const body = request.body as { userId?: string; message?: string; dryRun?: boolean } | undefined;
     if (!body?.message) return reply.code(400).send({ error: "bad_request", message: "message 必填" });
+    const simUserId = body.userId || "sim-user";
+    try {
+      // 模拟端点同样会把 userId 拼进记忆目录，必须按同一套路径规则校验
+      assertSafePathSegment(simUserId, "模拟用户 ID");
+    } catch (err) {
+      return reply.code(400).send({ error: "bad_request", message: (err as Error).message });
+    }
 
     reply.hijack();
+    // hijack 之后 onSend 钩子不再执行，安全响应头在这里补齐
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
     });
     const send = (event: StreamEvent) => {
       reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
     };
     try {
-      await messagePipeline.simulateStream(id, body.userId || "sim-user", body.message, send);
+      // 模拟默认草稿模式：只生成回复，不写会话 / 统计 / 记忆，避免污染真实数据。
+      await messagePipeline.simulateStream(id, simUserId, body.message, send, undefined, body.dryRun !== false);
     } catch (err) {
       send({ type: "stop", reason: (err as Error).message });
     } finally {
@@ -149,10 +167,13 @@ export async function personaRoutes(app: FastifyInstance): Promise<void> {
   // 本地模拟对话：不需要 QQ 凭据即可调试角色人格与记忆注入
   app.post("/api/personas/:id/simulate", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as { userId?: string; message?: string } | undefined;
+    const body = request.body as { userId?: string; message?: string; dryRun?: boolean } | undefined;
     if (!body?.message) return reply.code(400).send({ error: "bad_request", message: "message 必填" });
+    const simUserId = body.userId || "sim-user";
     try {
-      const result = await messagePipeline.simulate(id, body.userId || "sim-user", body.message);
+      // 模拟端点同样会把 userId 拼进记忆目录，必须按同一套路径规则校验
+      assertSafePathSegment(simUserId, "模拟用户 ID");
+      const result = await messagePipeline.simulate(id, simUserId, body.message, body.dryRun !== false);
       return result;
     } catch (err) {
       return reply.code(400).send({ error: "simulate_failed", message: (err as Error).message });

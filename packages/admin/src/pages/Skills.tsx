@@ -49,11 +49,16 @@ export function SkillsPage() {
 
   const save = async () => {
     if (!form.name || !form.content) return push("名称和内容必填", "error");
-    if (editing) await api.updateSkill(editing.id, form);
-    else await api.createSkill({ ...form, type: "custom" });
-    push("已保存", "success");
-    setOpen(false);
-    await load();
+    try {
+      if (editing) await api.updateSkill(editing.id, form);
+      else await api.createSkill({ ...form, type: "custom" });
+      push("已保存", "success");
+      setOpen(false);
+      await load();
+    } catch (err) {
+      // 失败必须提示，不能静默关闭弹窗让用户误以为已保存
+      push((err as Error).message || "保存失败", "error");
+    }
   };
 
   const sync = async () => {
@@ -110,7 +115,15 @@ export function SkillsPage() {
                   <span className="font-display text-[14px] font-medium tracking-[0.02em] text-ink">{s.name}</span>
                   <Badge variant={typeVariant[s.type]}>{s.type}</Badge>
                 </div>
-                <Switch checked={s.enabled} onCheckedChange={(v) => api.updateSkill(s.id, { enabled: v }).then(load)} />
+                <Switch
+                  checked={s.enabled}
+                  onCheckedChange={(v) =>
+                    api
+                      .updateSkill(s.id, { enabled: v })
+                      .then(load)
+                      .catch((err) => push((err as Error).message, "error"))
+                  }
+                />
               </div>
               <p className="mt-2 line-clamp-2 text-[12px] text-muted">{s.description}</p>
               <div className="mt-3 flex items-center justify-between border-t border-rule pt-3">
@@ -124,7 +137,11 @@ export function SkillsPage() {
                       variant="ghost"
                       size="sm"
                       onClick={() => {
-                        if (confirm(`确认删除技能「${s.name}」？`)) api.deleteSkill(s.id).then(load);
+                        if (confirm(`确认删除技能「${s.name}」？`))
+                          api
+                            .deleteSkill(s.id)
+                            .then(load)
+                            .catch((err) => push((err as Error).message, "error"));
                       }}
                       aria-label="删除"
                     >

@@ -5,6 +5,7 @@ import { logRepo } from "../db/repos/logs";
 import { memoryRepo } from "../db/repos/memories";
 import { personaRepo } from "../db/repos/personas";
 import { contentToText } from "../llm/provider";
+import { auditFromRequest } from "../audit/log";
 import { formatDate } from "../utils/id";
 import type { ChatMessage } from "../types";
 
@@ -119,6 +120,11 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     if (!removed) return reply.code(404).send({ error: "not_found", message: "消息不存在" });
     const result = invalidateRemoved(pair.personaId, pair.userId, [removed], body.purgeMemories === true);
     resetSummary(pair.personaId, pair.userId);
+    auditFromRequest(request, "conversation.delete_message", pair.personaId, {
+      userId: pair.userId,
+      index: body.index,
+      purgeMemories: body.purgeMemories === true,
+    });
     return { ok: true, removed: 1, ...result };
   });
 
@@ -132,6 +138,11 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     const removed = conversationRepo.deleteFrom(pair.personaId, pair.userId, body.index);
     const result = invalidateRemoved(pair.personaId, pair.userId, removed, body.purgeMemories === true);
     resetSummary(pair.personaId, pair.userId);
+    auditFromRequest(request, "conversation.delete_from", pair.personaId, {
+      userId: pair.userId,
+      index: body.index,
+      purgeMemories: body.purgeMemories === true,
+    });
     return { ok: true, removed: removed.length, ...result };
   });
 
@@ -153,6 +164,11 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         memoriesRemoved += memoryRepo.removeByDate(pair.personaId, pair.userId, date);
       }
     }
+    auditFromRequest(request, "conversation.reset", pair.personaId, {
+      userId: pair.userId,
+      purgeMemories: body?.purgeMemories === true,
+      removed: removed.length,
+    });
     return { ok: true, removed: removed.length, invalidated, memoriesRemoved };
   });
 }

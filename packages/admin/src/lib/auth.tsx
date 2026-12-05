@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, clearToken, getToken, setToken } from "@/lib/api";
+import { api } from "@/lib/api";
 
 interface AuthState {
   username: string | null;
@@ -26,16 +26,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onUnauthorized = () => setUsername(null);
     window.addEventListener("pb:unauthorized", onUnauthorized);
+    // 会话只存在 httpOnly cookie 里：每次加载都问一次 /me，不再读取 localStorage。
     (async () => {
-      if (!getToken()) {
-        setReady(true);
-        return;
-      }
       try {
         const me = await api.me();
         setUsername(me.username);
       } catch {
-        clearToken();
+        setUsername(null);
       } finally {
         setReady(true);
       }
@@ -45,7 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (u: string, p: string) => {
     const res = await api.login(u, p);
-    setToken(res.token);
+    // 服务端同时下发 httpOnly cookie；前端不持久化 token。
     setUsername(res.username);
   };
 
@@ -55,7 +52,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore */
     }
-    clearToken();
     setUsername(null);
   };
 

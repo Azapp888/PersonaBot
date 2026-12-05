@@ -1,6 +1,6 @@
 import type { ChatMessage, LLMChatOptions, LLMUsage, ToolDefinition } from "../types";
 import type { LLMProvider } from "../llm/provider";
-import { runShellCommand, type ShellResult } from "./shell";
+import { isUserAllowedForShell, runShellCommand, type ShellResult } from "./shell";
 
 /** 暴露给模型的 shell 工具定义 */
 export const SHELL_TOOL: ToolDefinition = {
@@ -61,19 +61,23 @@ function addUsage(target: LLMUsage, add: LLMUsage): void {
   target.cacheMissTokens += add.cacheMissTokens;
 }
 
-/** 判断消息是否以 shell 触发前缀开头，返回待执行的命令。 */
+/**
+ * 判断消息是否以管理员配置的 shell 触发前缀开头，返回待执行的命令。
+ *
+ * 只认配置里的那一个前缀：历史上还硬编码了 `/shell`、`!sh`、`!shell`，
+ * 导致管理员改前缀也关不掉命令入口。前缀留空 = 该入口整体关闭。
+ */
 export function detectShellCommand(text: string, prefix: string): string | null {
+  const p = (prefix ?? "").trim();
+  if (!p) return null;
   const trimmed = text.trim();
   if (!trimmed) return null;
-  const prefixes = [prefix, "/shell", "!sh", "!shell"].filter(Boolean);
-  for (const p of prefixes) {
-    if (trimmed === p) return null;
-    if (trimmed.startsWith(p + " ") || trimmed.startsWith(p + "　")) {
-      const cmd = trimmed.slice(p.length).trim();
-      return cmd || null;
-    }
-  }
-  return null;
+  if (!trimmed.startsWith(p)) return null;
+  const rest = trimmed.slice(p.length);
+  // 前缀后必须紧跟空白，避免 `/shutdown` 这类文本被误判成命令
+  if (!/^[\s\u3000]/.test(rest)) return null;
+  const cmd = rest.trim();
+  return cmd || null;
 }
 
 /** 将 shell 执行结果渲染为面向用户的回复文本。 */
@@ -164,27 +168,39 @@ export async function runToolLoop(
   };
 }
 
-/** 内置 shell 工具。 */
-export const SHELL_AGENT_TOOL: AgentTool = {
-  definition: SHELL_TOOL,
-  execute: async (args) => {
-    const command = String((args as any)?.command ?? "").trim();
-    if (!command) return { output: "错误：工具调用未提供 command 参数", ok: false };
-    const r = await runShellCommand(command);
-    return { output: r.output || `(无输出，退出码 ${r.exitCode})`, ok: r.ok };
-  },
-};
+/**
+ * 内置 shell 工具（按用户授权绑定）。
+ *
+ * 工具本身带一道授权检查：即便上游（pipeline）漏了过滤，未授权用户调用也只会拿到拒绝回执。
+ */
+export function createShellAgentTool(opts: { userId: string; allowedUsers: string | undefined }): AgentTool {
+  return {
+    definition: SHELL_TOOL,
+    execute: async (args) => {
+      if (!isUserAllowedForShell(opts.allowedUsers, opts.userId)) {
+        return { output: "当前用户没有执行服务器命令的权限。", ok: false };
+      }
+      const command = String((args as any)?.command ?? "").trim();
+      if (!command) return { output: "错误：工具调用未提供 command 参数", ok: false };
+      const r = await runShellCommand(command);
+      return { output: r.output || `(无输出，退出码 ${r.exitCode})`, ok: r.ok };
+    },
+  };
+}
 
 /**
  * 带工具调用的 Agent 循环：模型可多次请求执行 shell，直到给出最终文本回复。
  * 仅在 provider 支持工具调用时使用。
+ *
+ * shell 工具必须由调用方通过 `extraTools` 显式传入（且已绑定用户授权），
+ * 这里不再默认注入，避免出现「没有鉴权就一直注册」的路径。
  */
 export async function runAgentLoop(
   provider: LLMProvider,
   messages: ChatMessage[],
   options: LLMChatOptions & { extraTools?: AgentTool[] } = {},
 ): Promise<AgentRunResult> {
-  const res = await runToolLoop(provider, messages, [SHELL_AGENT_TOOL, ...(options.extraTools ?? [])], options);
+  const res = await runToolLoop(provider, messages, options.extraTools ?? [], options);
   return {
     content: res.content,
     usage: res.usage,

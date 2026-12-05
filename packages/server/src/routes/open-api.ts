@@ -15,6 +15,9 @@ import { logger } from "../logger";
 export async function openApiRoutes(app: FastifyInstance): Promise<void> {
   const auth = { preHandler: [app.apiKeyAuth] };
 
+  /** 开放 API 单条消息长度上限：与非流式端点保持一致，避免持 key 方用超长输入放大成本。 */
+  const MAX_MESSAGE_CHARS = 4000;
+
   /** 当前密钥的绑定信息，便于接入方自检配置。 */
   app.get("/api/v1/me", auth, async (request) => {
     const client = request.apiClient!;
@@ -39,6 +42,7 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
       id: persona.id,
       name: persona.name,
       description: persona.description ?? "",
+      enabled: persona.enabled,
     };
   });
 
@@ -50,12 +54,16 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
     if (!message) {
       return reply.code(400).send({ error: "bad_request", message: "message 必填" });
     }
-    if (message.length > 4000) {
-      return reply.code(400).send({ error: "bad_request", message: "message 过长（上限 4000 字符）" });
+    if (message.length > MAX_MESSAGE_CHARS) {
+      return reply.code(400).send({ error: "bad_request", message: `message 过长（上限 ${MAX_MESSAGE_CHARS} 字符）` });
     }
 
     const persona = personaRepo.find(client.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "绑定的角色不存在" });
+    // 与 QQ 侧管道保持一致：后台停用角色后，外部接入方也不再生效
+    if (!persona.enabled) {
+      return reply.code(403).send({ error: "forbidden", message: "绑定的角色已被停用，请在管理后台启用后再试" });
+    }
 
     try {
       const result = await generateReply(persona, client.userId, message);
@@ -82,14 +90,24 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
     if (!message) {
       return reply.code(400).send({ error: "bad_request", message: "message 必填" });
     }
+    if (message.length > MAX_MESSAGE_CHARS) {
+      return reply.code(400).send({ error: "bad_request", message: `message 过长（上限 ${MAX_MESSAGE_CHARS} 字符）` });
+    }
     const persona = personaRepo.find(client.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "绑定的角色不存在" });
+    if (!persona.enabled) {
+      return reply.code(403).send({ error: "forbidden", message: "绑定的角色已被停用，请在管理后台启用后再试" });
+    }
 
+    // hijack 之后 onSend 钩子不再执行，安全响应头必须在这里手动补齐
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
     });
     const send = (event: unknown) => {
       reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);

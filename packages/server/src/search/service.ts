@@ -1,5 +1,5 @@
 import type { SearchProvider, ToolDefinition, WebSearchResult } from "../types";
-import { decryptSecret } from "../utils/crypto";
+import { tryDecryptSecret } from "../utils/crypto";
 import { fetchWithTimeout } from "../utils/http";
 import { findSearchPreset } from "./presets";
 import { logger } from "../logger";
@@ -30,7 +30,7 @@ function baseOf(provider: SearchProvider): string {
 
 function apiKeyOf(provider: SearchProvider): string {
   if (!provider.apiKey) throw new Error("未配置 API Key");
-  return decryptSecret(provider.apiKey);
+  return tryDecryptSecret(provider.apiKey, { searchProviderId: provider.id });
 }
 
 async function postJson(url: string, headers: Record<string, string>, body: unknown): Promise<any> {

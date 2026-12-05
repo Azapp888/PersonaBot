@@ -7,7 +7,50 @@ import { scanModelsVision } from "../llm/vision-scan";
 import { classify, type ProviderGroupView } from "../llm/provider-classify";
 import { catalogModelCount, catalogReady, loadCatalog } from "../llm/models-dev";
 import { sysLog } from "../logging";
+import { assertHttpUrl, sameHost } from "../utils/url";
+import { auditFromRequest } from "../audit/log";
 import type { ModelRecord } from "../types";
+
+/** 校验并归一化可选的 apiBase；非法时抛出带说明的错误。 */
+function normalizeApiBase(raw: unknown, label = "apiBase"): string | null {
+  if (raw === undefined || raw === null || raw === "") return null;
+  return assertHttpUrl(String(raw), label);
+}
+
+/** 把校验错误转成 400 响应；合法时返回 null。 */
+function apiBaseError(reply: any, err: unknown) {
+  return reply.code(400).send({ error: "bad_request", message: (err as Error).message });
+}
+
+/**
+ * 解析发现模型时要用的密钥。
+ *
+ * 关键点：**不能把已保存的密钥发给「新出现的域名」**。
+ * 旧实现只要请求里带了 apiBase，就会回退到同 provider 已保存的密钥，
+ * 管理员（或拿到管理员会话的人）可以借此把 Key 送到攻击者服务器。
+ * 这里仅允许：
+ * 1. 请求显式提供 apiKey；
+ * 2. 请求的 apiBase 与已保存地址完全一致（findKeyByBase）；
+ * 3. 请求未指定 apiBase（沿用 provider 默认地址）时回退到同 provider 密钥。
+ */
+function resolveDiscoverKey(
+  provider: string,
+  requestedBase: string | null,
+  storedBase: string | null,
+  explicitKey: unknown,
+): string {
+  if (explicitKey) return String(explicitKey);
+  const apiBase = requestedBase ?? storedBase;
+  if (apiBase) {
+    const exact = modelRepo.findKeyByBase(apiBase);
+    if (exact) return exact;
+  }
+  // 只有「没有改地址」或「新地址与已存地址同主机」时才复用 provider 级密钥
+  if (!requestedBase || sameHost(requestedBase, storedBase)) {
+    return modelRepo.findProviderKey(provider) ?? "";
+  }
+  return "";
+}
 
 function present(model: ModelRecord) {
   const group = classify(model);
@@ -117,7 +160,12 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: "bad_request", message: "provider 必填" });
     }
     const items: any[] = Array.isArray(body.models) ? body.models : [];
-    const apiBase = body.apiBase || null;
+    let apiBase: string | null;
+    try {
+      apiBase = normalizeApiBase(body.apiBase);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
     const apiKey = body.apiKey || null;
     // 先落一条「提供商级配置」记录，使其在无模型时也能展示与再编辑。
     const providerRec = providerRepo.create({ name: body.provider, apiBase, apiKey });
@@ -154,6 +202,13 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
         ),
       );
     }
+    auditFromRequest(request, "provider.create", providerRec.id, {
+      provider: body.provider,
+      apiBase,
+      created: created.length,
+      skipped: skipped.length,
+      keySet: !!apiKey,
+    });
     return { ok: true, groupKey, providerId: providerRec.id, created, skipped };
   });
 
@@ -172,16 +227,26 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
       providerRepo.findByName(body.provider ?? "");
     const provider = body.provider ?? existingProvider?.name ?? members[0]?.provider;
     const hasBaseField = Object.prototype.hasOwnProperty.call(body, "apiBase");
-    const apiBase = hasBaseField
-      ? (body.apiBase ?? null)
-      : (existingProvider?.apiBase ?? members[0]?.apiBase ?? null);
+    let apiBase: string | null;
+    try {
+      apiBase = hasBaseField
+        ? normalizeApiBase(body.apiBase)
+        : (existingProvider?.apiBase ?? members[0]?.apiBase ?? null);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
     const hasKeyField = Object.prototype.hasOwnProperty.call(body, "apiKey");
     const apiKey: string | undefined = hasKeyField && body.apiKey ? String(body.apiKey) : undefined;
+    // 地址换到新主机且没有提交新 Key 时：旧 Key 必须清掉，不能继续随着新地址发出去。
+    const clearStoredKeys =
+      hasBaseField &&
+      !apiKey &&
+      !sameHost(apiBase, existingProvider?.apiBase ?? members[0]?.apiBase ?? null);
     // 同步提供商级配置记录（无记录则补建，保证「先建提供商」路径一致）
     let providerId = existingProvider?.id;
     if (provider) {
       if (existingProvider) {
-        providerRepo.update(existingProvider.id, { name: provider, apiBase, apiKey });
+        providerRepo.update(existingProvider.id, { name: provider, apiBase, apiKey, clearApiKey: clearStoredKeys });
       } else {
         providerId = providerRepo.create({ name: provider, apiBase, apiKey }).id;
       }
@@ -193,6 +258,7 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
       if (provider && provider !== m.provider) patch.provider = provider;
       if (hasBaseField && apiBase !== m.apiBase) patch.apiBase = apiBase;
       if (apiKey) patch.apiKey = apiKey;
+      else if (clearStoredKeys && m.apiKey) patch.apiKey = "";
       updated.push(present(Object.keys(patch).length ? modelRepo.update(m.id, patch)! : m));
     }
     // 追加新增模型
@@ -227,6 +293,14 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     // 删除指定模型
     const removeIds: string[] = Array.isArray(body.removeModelIds) ? body.removeModelIds : [];
     for (const id of removeIds) modelRepo.remove(id);
+    auditFromRequest(request, "provider.update", providerId ?? provider ?? "provider", {
+      provider,
+      apiBase,
+      updated: updated.length,
+      added: added.length,
+      removed: removeIds.length,
+      keyChanged: !!apiKey,
+    });
     return { ok: true, providerId, updated, added, removed: removeIds.length };
   });
 
@@ -245,6 +319,11 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
       const rec = providerRepo.findByName(body.provider);
       if (rec) providerRepo.remove(rec.id);
     }
+    auditFromRequest(request, "provider.delete", body.providerId ?? body.provider ?? groupKey, {
+      provider: body.provider ?? null,
+      groupKey,
+      removedModels: members.length,
+    });
     return { ok: true, removed: members.length };
   });
 
@@ -254,12 +333,15 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.provider) {
       return reply.code(400).send({ error: "bad_request", message: "provider 必填" });
     }
-    const apiBase = body.apiBase || modelRepo.findProviderApiBase(body.provider) || null;
-    const apiKey =
-      body.apiKey ||
-      (apiBase ? modelRepo.findKeyByBase(apiBase) : null) ||
-      modelRepo.findProviderKey(body.provider) ||
-      "";
+    const storedBase = modelRepo.findProviderApiBase(body.provider) || null;
+    let requestedBase: string | null;
+    try {
+      requestedBase = normalizeApiBase(body.apiBase);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
+    const apiBase = requestedBase ?? storedBase;
+    const apiKey = resolveDiscoverKey(body.provider, requestedBase, storedBase, body.apiKey);
     const startedAt = Date.now();
     try {
       const models = await discoverModels({ provider: body.provider, apiKey, apiBase });
@@ -331,12 +413,15 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.provider) {
       return reply.code(400).send({ error: "bad_request", message: "provider 必填" });
     }
-    const apiBase = body.apiBase || modelRepo.findProviderApiBase(body.provider) || null;
-    const apiKey =
-      body.apiKey ||
-      (apiBase ? modelRepo.findKeyByBase(apiBase) : null) ||
-      modelRepo.findProviderKey(body.provider) ||
-      "";
+    const storedBase = modelRepo.findProviderApiBase(body.provider) || null;
+    let requestedBase: string | null;
+    try {
+      requestedBase = normalizeApiBase(body.apiBase);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
+    const apiBase = requestedBase ?? storedBase;
+    const apiKey = resolveDiscoverKey(body.provider, requestedBase, storedBase, body.apiKey);
     const startedAt = Date.now();
     try {
       const models = await discoverModels({ provider: body.provider, apiKey, apiBase });
@@ -365,12 +450,25 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     const model = modelRepo.find(id);
     if (!model) return reply.code(404).send({ error: "not_found" });
     const body = (request.body ?? {}) as any;
+    let requestedBase: string | null;
+    try {
+      requestedBase = normalizeApiBase(body.apiBase);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
+    const targetBase = requestedBase ?? model.apiBase;
+    // 改了地址主机又没有提供新 Key 时，不能把旧 Key 发到新主机。
+    if (!body.apiKey && requestedBase && !sameHost(requestedBase, model.apiBase)) {
+      return reply
+        .code(400)
+        .send({ error: "bad_request", message: "更换 apiBase 主机时必须重新填写 API Key，不能复用原地址的密钥" });
+    }
     const startedAt = Date.now();
     try {
       const models = await discoverModels({
         provider: body.provider ?? model.provider,
         apiKey: body.apiKey || modelRepo.decryptedKey(model),
-        apiBase: body.apiBase ?? model.apiBase,
+        apiBase: targetBase,
       });
       sysLog.info(
         "model",
@@ -396,7 +494,20 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.name || !body?.provider || !body?.modelId) {
       return reply.code(400).send({ error: "bad_request", message: "name/provider/modelId 必填" });
     }
-    return present(modelRepo.create(body));
+    let apiBase: string | null;
+    try {
+      apiBase = normalizeApiBase(body.apiBase);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
+    const model = present(modelRepo.create({ ...body, apiBase }));
+    auditFromRequest(request, "model.create", model.id, {
+      name: model.name,
+      provider: model.provider,
+      modelId: model.modelId,
+      keySet: !!body.apiKey,
+    });
+    return model;
   });
 
   // 批量创建：把检测到的多个模型一次性加入列表。
@@ -408,13 +519,17 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     }
     const created: ReturnType<typeof present>[] = [];
     const skipped: string[] = [];
-    // 同一「提供商地址」的密钥/地址一致：表单未填时，优先按 apiBase 复用，再回退同 provider
-    const providerApiBase = body.apiBase || modelRepo.findProviderApiBase(body.provider) || null;
+    // 同一「提供商地址」的密钥/地址一致：表单未填时，只允许在地址未变更的前提下复用密钥。
+    const storedBase = modelRepo.findProviderApiBase(body.provider) || null;
+    let requestedBase: string | null;
+    try {
+      requestedBase = normalizeApiBase(body.apiBase);
+    } catch (err) {
+      return apiBaseError(reply, err);
+    }
+    const providerApiBase = requestedBase ?? storedBase;
     const providerKey =
-      body.apiKey ||
-      (providerApiBase ? modelRepo.findKeyByBase(providerApiBase) : null) ||
-      modelRepo.findProviderKey(body.provider) ||
-      null;
+      resolveDiscoverKey(body.provider, requestedBase, storedBase, body.apiKey) || null;
     // 分组键：与 classify 保持一致（提供商名称 + 归一化地址），缺地址时退化为按名称
     const groupKey = classify({ provider: body.provider, apiBase: providerApiBase }).key;
     const existingKeys = new Set(
@@ -448,24 +563,61 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
         ),
       );
     }
+    auditFromRequest(request, "model.batch_create", body.provider, {
+      provider: body.provider,
+      created: created.length,
+      skipped: skipped.length,
+      reusedKey: !!providerKey && !body.apiKey,
+    });
     return { ok: true, created, skipped, reusedKey: !!providerKey && !body.apiKey };
   });
 
   app.put("/api/models/:id", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as any;
+    const body = (request.body ?? {}) as any;
+    const existing = modelRepo.find(id);
+    if (!existing) return reply.code(404).send({ error: "not_found" });
+
+    const patch: any = { ...body };
+    if (Object.prototype.hasOwnProperty.call(body, "apiBase")) {
+      try {
+        patch.apiBase = normalizeApiBase(body.apiBase);
+      } catch (err) {
+        return apiBaseError(reply, err);
+      }
+      // 地址换到新主机时，旧密钥不能继续跟着发过去；必须由管理员显式重新填写。
+      if (
+        !Object.prototype.hasOwnProperty.call(body, "apiKey") &&
+        existing.apiKey &&
+        !sameHost(patch.apiBase, existing.apiBase)
+      ) {
+        patch.apiKey = "";
+      }
+    }
     const model = modelRepo.update(id, {
-      ...body,
+      ...patch,
       // 空字符串 = 显式清空密钥；未提供 = 保持不变
-      apiKey: body.apiKey === "" ? "" : body.apiKey || undefined,
+      apiKey: patch.apiKey === "" ? "" : patch.apiKey || undefined,
     });
     if (!model) return reply.code(404).send({ error: "not_found" });
+    auditFromRequest(request, "model.update", id, {
+      name: model.name,
+      provider: model.provider,
+      apiBaseChanged: Object.prototype.hasOwnProperty.call(body, "apiBase"),
+      keyChanged: Object.prototype.hasOwnProperty.call(body, "apiKey"),
+    });
     return present(model);
   });
 
   app.delete("/api/models/:id", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    const existing = modelRepo.find(id);
     modelRepo.remove(id);
+    auditFromRequest(request, "model.delete", id, {
+      name: existing?.name ?? null,
+      provider: existing?.provider ?? null,
+      modelId: existing?.modelId ?? null,
+    });
     return { ok: true };
   });
 

@@ -186,6 +186,33 @@ interface PresentedEvent {
   durationMs: number | null;
 }
 
+/**
+ * 兼容历史日志：早期版本把完整 System Prompt / 对话原文 / 模型回复写进了 detail。
+ * 读取时统一做一次脱敏，只保留长度，避免日志页继续成为读取全部聊天记录的旁路。
+ */
+function redactEventDetail(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw) return typeof raw === "string" ? raw : null;
+  try {
+    return JSON.stringify(redactValue(JSON.parse(raw)), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function redactValue(value: any): any {
+  if (Array.isArray(value)) return value.map(redactValue);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if ((key === "content" || key === "reply" || key === "systemPrompt") && typeof val === "string") {
+      out[`${key}Chars`] = val.length;
+    } else {
+      out[key] = redactValue(val);
+    }
+  }
+  return out;
+}
+
 function presentEvents(rows: any[]): PresentedEvent[] {
   const personaName = new Map(personaRepo.list().map((p) => [p.id, p.name]));
   const botName = new Map(botRepo.list().map((b) => [b.id, b.name]));
@@ -204,7 +231,7 @@ function presentEvents(rows: any[]): PresentedEvent[] {
     provider: r.provider ?? null,
     stage: r.stage ?? null,
     message: r.message,
-    detail: r.detail ?? null,
+    detail: redactEventDetail(r.detail),
     durationMs: r.duration_ms ?? null,
   }));
 }

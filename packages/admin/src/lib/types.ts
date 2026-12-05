@@ -531,3 +531,36 @@ export interface ConversationDetail {
   summary: string;
   summarizedUpto: number;
 }
+
+/** 初始化引导：安全基线体检结果。 */
+export interface SetupSecurityCheck {
+  isProd: boolean;
+  passwordIsDefault: boolean;
+  jwtSecretIsPlaceholder: boolean;
+  encryptionKeyIsPlaceholder: boolean;
+  issues: string[];
+}
+
+export interface SetupCounts {
+  providers: number;
+  models: number;
+  modelsEnabled: number;
+  personas: number;
+}
+
+export type SetupStep = "security" | "provider" | "model" | "persona" | "done";
+
+export interface SetupStatus {
+  initialized: boolean;
+  completedAt: string | null;
+  security: SetupSecurityCheck;
+  counts: SetupCounts;
+  suggestedStep: SetupStep;
+}
+
+/** 引导页里的提供商预设（默认 Base URL 由后端给出）。 */
+export interface SetupPreset {
+  vendor: string;
+  label: string;
+  apiBase: string;
+}

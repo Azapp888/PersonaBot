@@ -22,7 +22,9 @@ export type SystemLogCategory =
   | "bot"
   | "memory_file"
   | "proactive"
-  | "system";
+  | "system"
+  /** 管理员敏感操作审计（签发/删除 API Key、改设置、删除角色、重置会话等）。 */
+  | "audit";
 
 export interface SystemLogEntry {
   level: SystemLogLevel;

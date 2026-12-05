@@ -4,6 +4,7 @@ import { personaRepo } from "../db/repos/personas";
 import { modelRepo } from "../db/repos/models";
 import { botManager } from "../qq/manager";
 import { invalidateToken } from "../qq/token";
+import { auditFromRequest } from "../audit/log";
 import type { Bot } from "../types";
 
 function present(bot: Bot) {
@@ -65,6 +66,7 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
       searchEnabled: body.searchEnabled === true,
       searchProviderId: body.searchProviderId ?? null,
     });
+    auditFromRequest(request, "bot.create", bot.id, { name: bot.name, appId: bot.appId, enabled: bot.enabled });
     if (bot.enabled) await botManager.startBot(bot);
     return present(bot);
   });
@@ -88,6 +90,12 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
       searchProviderId: body.searchProviderId,
     });
     const fresh = botRepo.find(id)!;
+    auditFromRequest(request, "bot.update", id, {
+      name: fresh.name,
+      agentEnabled: fresh.agentEnabled,
+      enabled: fresh.enabled,
+      secretChanged: !!body.clientSecret,
+    });
     if (body.clientSecret) invalidateToken(id);
     await botManager.restartBot(fresh);
     return present(fresh);
@@ -98,6 +106,7 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
     const bot = botRepo.find(id);
     if (!bot) return reply.code(404).send({ error: "not_found" });
     const updated = botRepo.update(id, { enabled: !bot.enabled })!;
+    auditFromRequest(request, "bot.toggle", id, { enabled: updated.enabled });
     await botManager.restartBot(updated);
     return present(updated);
   });
@@ -107,15 +116,18 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
     const bot = botRepo.find(id);
     if (!bot) return reply.code(404).send({ error: "not_found" });
     invalidateToken(id);
+    auditFromRequest(request, "bot.restart", id, { name: bot.name });
     await botManager.restartBot(bot);
     return { ok: true };
   });
 
   app.delete("/api/bots/:id", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    const existing = botRepo.find(id);
     botManager.stopBot(id);
     invalidateToken(id);
     botRepo.remove(id);
+    auditFromRequest(request, "bot.delete", id, { name: existing?.name ?? null, appId: existing?.appId ?? null });
     return { ok: true };
   });
 }

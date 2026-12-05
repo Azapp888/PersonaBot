@@ -32,8 +32,8 @@ import { buildConversationContext } from "../context/manager";
 import { buildGuardrail, violatesGuardrail, sanitizeReply } from "../context/state";
 import { buildFileContext, renderFileContext, buildImageParts } from "../attachments/service";
 import { pickQQImages, mediaPlaceholder, isQQImageAttachment, QQ_IMAGE_MAX_BYTES } from "../qq/capabilities";
-import { detectShellCommand, formatShellReply, runToolLoop, SHELL_AGENT_TOOL, type AgentTool } from "../agent";
-import { isUserAllowedForShell, runShellCommand } from "../agent/shell";
+import { createShellAgentTool, detectShellCommand, formatShellReply, runToolLoop, type AgentTool } from "../agent";
+import { isUserAllowedForShell, parseAllowedUsers, runShellCommand, shouldExposeShellTool } from "../agent/shell";
 import { filterText } from "../moderation/filter";
 import { clearAbort, abortActive, registerAbort } from "./abort-store";
 import { inspectReply, qualityRetryInstruction } from "./reply-quality";
@@ -84,6 +84,11 @@ export interface GenerateOptions {
   signal?: AbortSignal;
   /** 流式事件回调：逐块文本、首条气泡、完成与中断。 */
   onEvent?: StreamEventListener;
+  /**
+   * 草稿模式：只生成回复，不写会话历史 / 消息日志 / 统计 / 记忆 / 状态。
+   * 管理后台的「模拟对话」默认使用，避免调试内容污染真实用户的记忆与 Dashboard。
+   */
+  dryRun?: boolean;
 }
 
 /** 把最近一条用户消息里的图片替换为视觉模型转述，供不支持读图的上游重试。 */
@@ -142,8 +147,9 @@ export async function generateReply(
     query,
     context.state.memoryFileDigests,
   );
-  // 记忆文件增量注入会就地对摘要快照打标，持久化回状态，供下一轮判断是否变化
-  contextRepo.saveState(persona.id, userId, context.state);
+  // 记忆文件增量注入会就地对摘要快照打标，持久化回状态，供下一轮判断是否变化。
+  // 草稿模式不落库：同一轮内的 prompt 已经用到了打标后的 state，无需持久化。
+  if (!opts.dryRun) contextRepo.saveState(persona.id, userId, context.state);
   const schedule = buildScheduleContext(persona, userId, settings.timezone, now);
 
   // 强制状态校验指令（作业未完成时禁止催睡）
@@ -187,15 +193,17 @@ export async function generateReply(
       reply = `（${persona.name}没法画出来：${painting.reason}）`;
       usage = { inputTokens: 0, outputTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0 };
     }
-    conversationRepo.append(persona.id, userId, [
-      { role: "user", content: processed, timestamp: Date.now() },
-      { role: "assistant", content: reply, timestamp: Date.now() },
-    ]);
-    profileRepo.touchInteraction(persona.id, userId);
-    logRepo.message({ personaId: persona.id, botId, userId, direction: "in", content: userText });
-    logRepo.message({ personaId: persona.id, botId, userId, direction: "out", content: reply });
-    statsRepo.increment(formatDate(), persona.id, { messages: 2 });
-    syncMemoryFiles(persona, userId);
+    if (!opts.dryRun) {
+      conversationRepo.append(persona.id, userId, [
+        { role: "user", content: processed, timestamp: Date.now() },
+        { role: "assistant", content: reply, timestamp: Date.now() },
+      ]);
+      profileRepo.touchInteraction(persona.id, userId);
+      logRepo.message({ personaId: persona.id, botId, userId, direction: "in", content: userText });
+      logRepo.message({ personaId: persona.id, botId, userId, direction: "out", content: reply });
+      statsRepo.increment(formatDate(), persona.id, { messages: 2 });
+      syncMemoryFiles(persona, userId);
+    }
     opts.onEvent?.({ type: "done", reply });
     return { reply, usage, modelId, painting };
   }
@@ -204,15 +212,17 @@ export async function generateReply(
   const budget = budgetDecision();
   if (budget.kind === "block") {
     const reply = budget.message;
-    conversationRepo.append(persona.id, userId, [
-      { role: "user", content: processed, timestamp: Date.now() },
-      { role: "assistant", content: reply, timestamp: Date.now() },
-    ]);
-    profileRepo.touchInteraction(persona.id, userId);
-    logRepo.message({ personaId: persona.id, botId, userId, direction: "in", content: userText });
-    logRepo.message({ personaId: persona.id, botId, userId, direction: "out", content: reply });
-    statsRepo.increment(formatDate(), persona.id, { messages: 2 });
-    syncMemoryFiles(persona, userId);
+    if (!opts.dryRun) {
+      conversationRepo.append(persona.id, userId, [
+        { role: "user", content: processed, timestamp: Date.now() },
+        { role: "assistant", content: reply, timestamp: Date.now() },
+      ]);
+      profileRepo.touchInteraction(persona.id, userId);
+      logRepo.message({ personaId: persona.id, botId, userId, direction: "in", content: userText });
+      logRepo.message({ personaId: persona.id, botId, userId, direction: "out", content: reply });
+      statsRepo.increment(formatDate(), persona.id, { messages: 2 });
+      syncMemoryFiles(persona, userId);
+    }
     sysLog.warn(
       "system",
       "今日 token 预算已用尽，跳过模型调用并返回本地兜底回复",
@@ -252,9 +262,12 @@ export async function generateReply(
       },
     );
 
-    // 按 Bot 配置组装工具：shell 仅在该 Bot 开启 Agent 时暴露，搜索仅在开启且配置了提供商时暴露。
+    // 按 Bot 配置组装工具：shell 仅在该 Bot 开启 Agent 且当前用户在白名单内时暴露，
+    // 搜索仅在开启且配置了提供商时暴露。工具路径与前缀命令共用同一道授权闸门。
     const tools: AgentTool[] = [];
-    if (opts.agentEnabled) tools.push(SHELL_AGENT_TOOL);
+    if (shouldExposeShellTool(opts.agentEnabled, settings.agentShellAllowedUsers, userId)) {
+      tools.push(createShellAgentTool({ userId, allowedUsers: settings.agentShellAllowedUsers }));
+    }
     if (searchProvider) {
       const providerConfig = searchProvider;
       tools.push({
@@ -307,7 +320,13 @@ export async function generateReply(
           messageCount: msgs.length,
           totalChars,
           toolsEnabled,
-          messages: msgs.map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content : "[多模态内容]" })),
+          // 默认只记录结构与长度：system prompt / 记忆档案 / 全部聊天原文不再整段落库。
+          // 需要正文排查时，应通过临时调试开关或日志采样，而不是长期保存全量对话。
+          messages: msgs.map((m) => ({
+            role: m.role,
+            chars: typeof m.content === "string" ? m.content.length : null,
+            multimodal: typeof m.content !== "string",
+          })),
         },
       );
       try {
@@ -373,8 +392,9 @@ export async function generateReply(
             durationMs,
           },
           {
+            // 只保存长度与用量，模型回复原文不再写入 system_logs，避免日志页成为
+            // 「绕过记忆分用户隔离、读取全部聊天原文」的旁路。
             replyChars: result.content?.length ?? 0,
-            reply: result.content,
             usage: result.usage,
           },
         );
@@ -480,7 +500,7 @@ export async function generateReply(
       const run = first.run;
       reply = run.content.trim();
       usage = run.usage;
-      if (!reply && opts.agentEnabled && active.provider.supportsTools && active.provider.chatWithTools) {
+      if (!reply && tools.length > 0 && active.provider.supportsTools && active.provider.chatWithTools) {
         reply = "（命令已经执行完了，不过我没有需要额外补充的。）";
       }
     } catch (err) {
@@ -614,27 +634,29 @@ export async function generateReply(
     throw err;
   }
 
-  conversationRepo.append(persona.id, userId, [
-    { role: "user", content: processed, timestamp: Date.now() },
-    { role: "assistant", content: reply, timestamp: Date.now() },
-  ]);
-  profileRepo.touchInteraction(persona.id, userId);
-  logRepo.message({ personaId: persona.id, botId, userId, direction: "in", content: userText });
-  logRepo.message({ personaId: persona.id, botId, userId, direction: "out", content: reply });
-  logRepo.usage({ modelId, personaId: persona.id, usage });
-  statsRepo.increment(formatDate(), persona.id, {
-    tokenConsumed: usage.inputTokens + usage.outputTokens,
-    cacheHitTokens: usage.cacheHitTokens,
-    cacheMissTokens: usage.cacheMissTokens,
-    messages: 2,
-  });
-  syncMemoryFiles(persona, userId);
+  if (!opts.dryRun) {
+    conversationRepo.append(persona.id, userId, [
+      { role: "user", content: processed, timestamp: Date.now() },
+      { role: "assistant", content: reply, timestamp: Date.now() },
+    ]);
+    profileRepo.touchInteraction(persona.id, userId);
+    logRepo.message({ personaId: persona.id, botId, userId, direction: "in", content: userText });
+    logRepo.message({ personaId: persona.id, botId, userId, direction: "out", content: reply });
+    logRepo.usage({ modelId, personaId: persona.id, usage });
+    statsRepo.increment(formatDate(), persona.id, {
+      tokenConsumed: usage.inputTokens + usage.outputTokens,
+      cacheHitTokens: usage.cacheHitTokens,
+      cacheMissTokens: usage.cacheMissTokens,
+      messages: 2,
+    });
+    syncMemoryFiles(persona, userId);
 
-  // 实时记忆：命中重要信息时立即落库（异步，不阻塞回复），下一轮即可想起
-  void captureRealtimeFacts(persona, userId, userText, reply).catch(() => undefined);
+    // 实时记忆：命中重要信息时立即落库（异步，不阻塞回复），下一轮即可想起
+    void captureRealtimeFacts(persona, userId, userText, reply).catch(() => undefined);
 
-  // 异步更新用户画像，不阻塞回复
-  void extractUserHabits(persona, userId).catch(() => undefined);
+    // 异步更新用户画像，不阻塞回复
+    void extractUserHabits(persona, userId).catch(() => undefined);
+  }
 
   opts.onEvent?.({ type: "done", reply });
   return { reply, usage, modelId };
@@ -748,6 +770,12 @@ class MessagePipeline {
     if (batch.bot.agentEnabled) {
       const command = detectShellCommand(merged, settings.agentShellPrefix);
       if (command) {
+        if (!parseAllowedUsers(settings.agentShellAllowedUsers).length) {
+          // 白名单未配置 = 不开放；明确回执，避免管理员误以为功能在跑
+          await this.send(batch, "服务器 Agent 未配置授权名单，命令已拒绝执行。请在「系统设置 → 文件与服务器 Agent」填写允许的 QQ 号。");
+          this.batches.delete(key);
+          return;
+        }
         if (!isUserAllowedForShell(settings.agentShellAllowedUsers, batch.userId)) {
           await this.send(batch, "当前用户没有执行服务器命令的权限。");
           this.batches.delete(key);
@@ -976,11 +1004,11 @@ class MessagePipeline {
     }
   }
 
-  /** 本地模拟：不经 QQ，直接返回角色回复，用于后台调试。 */
-  async simulate(personaId: string, userId: string, text: string): Promise<GenerateResult> {
+  /** 本地模拟：不经 QQ，直接返回角色回复，用于后台调试。默认草稿模式，不写库。 */
+  async simulate(personaId: string, userId: string, text: string, dryRun = true): Promise<GenerateResult> {
     const persona = personaRepo.find(personaId);
     if (!persona) throw new Error("角色不存在");
-    return generateReply(persona, userId, text);
+    return generateReply(persona, userId, text, undefined, { dryRun });
   }
 
   /** 本地模拟（流式）：逐块回调，供后台页面做打字机效果与 stop 提示。 */
@@ -990,10 +1018,11 @@ class MessagePipeline {
     text: string,
     onEvent: StreamEventListener,
     signal?: AbortSignal,
+    dryRun = true,
   ): Promise<GenerateResult> {
     const persona = personaRepo.find(personaId);
     if (!persona) throw new Error("角色不存在");
-    return generateReply(persona, userId, text, undefined, { onEvent, signal });
+    return generateReply(persona, userId, text, undefined, { onEvent, signal, dryRun });
   }
 
   activeCount(): number {

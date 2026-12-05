@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { getDb } from "../index";
 import type { ModelRecord, ModelProvider } from "../../types";
 import { newId, now } from "../../utils/id";
-import { decryptSecret, encryptSecret } from "../../utils/crypto";
+import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
 import { normalizeBase } from "../../llm/provider-classify";
 
 function map(row: any): ModelRecord {
@@ -105,7 +105,7 @@ export const modelRepo = {
     this.db().prepare(`DELETE FROM models WHERE id = ?`).run(id);
   },
   decryptedKey(model: ModelRecord): string {
-    return decryptSecret(model.apiKey ?? "");
+    return tryDecryptSecret(model.apiKey ?? "", { modelId: model.id });
   },
   /** 同一提供商下已存储的第一个可用密钥（明文），用于新模型复用。 */
   findProviderKey(provider: string): string | null {
@@ -113,7 +113,7 @@ export const modelRepo = {
       .prepare(`SELECT * FROM models WHERE provider = ? AND api_key IS NOT NULL AND api_key != '' ORDER BY created_at DESC`)
       .all(provider) as any[];
     for (const row of rows) {
-      const key = decryptSecret(row.api_key ?? "");
+      const key = tryDecryptSecret(row.api_key ?? "", { provider });
       if (key) return key;
     }
     return null;
@@ -130,7 +130,7 @@ export const modelRepo = {
     if (!normalized) return null;
     for (const row of rows) {
       if (normalizeBase(row.api_base) !== normalized) continue;
-      const key = decryptSecret(row.api_key ?? "");
+      const key = tryDecryptSecret(row.api_key ?? "", { apiBase: row.api_base });
       if (key) return key;
     }
     return null;

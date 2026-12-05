@@ -3,6 +3,7 @@ import { logRepo } from "../db/repos/logs";
 import { statsRepo } from "../db/repos/stats";
 import { logger } from "../logger";
 import { fetchWithTimeout } from "../utils/http";
+import { assertHttpUrl } from "../utils/url";
 import type { Persona } from "../types";
 import { formatDate, startOfDay } from "../utils/id";
 
@@ -62,7 +63,16 @@ export async function generatePainting(persona: Persona, userId: string, scene: 
 
   const settings = settingsService.get();
   const prompt = buildPaintingPrompt(persona, scene);
-  const apiBase = (settings.paintingApiBase || "https://api.openai.com/v1").replace(/\/$/, "");
+  let apiBase: string;
+  try {
+    // 绘画请求会携带已保存的 Key：拒绝非 http(s)、内嵌凭据和私网地址，避免把 Key 送给任意主机。
+    apiBase = assertHttpUrl(settings.paintingApiBase || "https://api.openai.com/v1", "绘画 API 地址", {
+      allowPrivate: false,
+    });
+  } catch (err) {
+    logger.warn({ personaId: persona.id, err: (err as Error).message }, "invalid painting api base");
+    return { ok: false, reason: `绘画 API 地址不合法：${(err as Error).message}`, prompt };
+  }
   const apiKey = settings.paintingApiKey;
 
   if (!apiKey) {

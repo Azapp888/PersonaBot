@@ -34,9 +34,22 @@ function resolveDir(value: string): string {
   return resolve(rootDir, value);
 }
 
-const DEFAULT_ADMIN_PASSWORD = "changeme";
-const DEFAULT_JWT_SECRET = "personabot-dev-secret-change-me";
-const DEFAULT_ENCRYPTION_KEY = "personabot-dev-encryption-key";
+/**
+ * 不安全的默认值：内置兜底值 + `.env.example` 里的占位文案。
+ *
+ * 二者都属于「安装完还没改」的状态：占位文案看似随机，实际是人人都知道的常量，
+ * 直接拿去签发 JWT 或加密 ClientSecret 与默认值等价。生产环境命中任意一项都拒绝启动；
+ * 初始化引导页据此给出安全基线提示。
+ */
+export const INSECURE_DEFAULTS = {
+  adminPassword: ["changeme"],
+  jwtSecret: ["personabot-dev-secret-change-me", "please-change-this-jwt-secret-to-a-long-random-string"],
+  encryptionKey: ["personabot-dev-encryption-key", "please-change-this-encryption-key"],
+} as const;
+
+const DEFAULT_ADMIN_PASSWORD = INSECURE_DEFAULTS.adminPassword[0];
+const DEFAULT_JWT_SECRET = INSECURE_DEFAULTS.jwtSecret[0];
+const DEFAULT_ENCRYPTION_KEY = INSECURE_DEFAULTS.encryptionKey[0];
 
 export const config = {
   nodeEnv: str("NODE_ENV", "development"),
@@ -104,7 +117,8 @@ export const config = {
     agentShellPrefix: str("AGENT_SHELL_PREFIX", "/sh"),
     agentShellTimeoutMs: num("AGENT_SHELL_TIMEOUT_MS", 15000),
     agentShellMaxOutputChars: num("AGENT_SHELL_MAX_OUTPUT_CHARS", 3500),
-    // 允许使用服务器 Agent 命令的用户白名单（逗号/换行分隔的 QQ 号）；留空表示不限制
+    // 允许使用服务器 Agent 的用户白名单（逗号/换行分隔的 QQ 号）。
+    // 留空表示不开放：空名单不再等于「允许所有人」，而是任何人都不能触发命令/调用 shell 工具。
     agentShellAllowedUsers: str("AGENT_SHELL_ALLOWED_USERS", ""),
     // 敏感词过滤（可选）：命中用户消息时按策略处理，默认关闭
     keywordFilterEnabled: false,
@@ -150,15 +164,29 @@ export function ensureRuntimeDirs(): void {
   }
 }
 
+function isPlaceholder(list: readonly string[], value: string): boolean {
+  return (list as readonly string[]).includes(value);
+}
+
 /**
  * 校验安全相关配置，返回问题列表。
  * 生产环境若仍在使用默认密钥会拒绝启动，避免密钥可预测导致鉴权/加密被绕过。
  */
 export function securityIssues(): string[] {
   const issues: string[] = [];
-  if (config.admin.password === DEFAULT_ADMIN_PASSWORD) issues.push("ADMIN_PASSWORD 仍为默认值 changeme");
-  if (config.admin.jwtSecret === DEFAULT_JWT_SECRET) issues.push("JWT_SECRET 仍为默认值");
-  else if (config.admin.jwtSecret.length < 16) issues.push("JWT_SECRET 长度不足 16，建议使用 32 位以上随机字符串");
-  if (config.encryptionKey === DEFAULT_ENCRYPTION_KEY) issues.push("ENCRYPTION_KEY 仍为默认值");
+  // 配置了 ADMIN_PASSWORD_HASH 时明文密码不再参与校验，「默认密码」的风险也随之消失。
+  if (!config.admin.passwordHash && isPlaceholder(INSECURE_DEFAULTS.adminPassword, config.admin.password)) {
+    issues.push("ADMIN_PASSWORD 仍为默认值 changeme");
+  }
+  if (isPlaceholder(INSECURE_DEFAULTS.jwtSecret, config.admin.jwtSecret)) {
+    issues.push("JWT_SECRET 仍是示例/默认值");
+  } else if (config.admin.jwtSecret.length < 16) {
+    issues.push("JWT_SECRET 长度不足 16，建议使用 32 位以上随机字符串");
+  }
+  if (isPlaceholder(INSECURE_DEFAULTS.encryptionKey, config.encryptionKey)) {
+    issues.push("ENCRYPTION_KEY 仍是示例/默认值");
+  } else if (config.encryptionKey.length < 16) {
+    issues.push("ENCRYPTION_KEY 长度不足 16，建议使用 32 位以上随机字符串");
+  }
   return issues;
 }

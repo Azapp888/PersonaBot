@@ -8,12 +8,30 @@ import {
   generateMonthlyMemory,
   generateThreeDayMemory,
 } from "../memory/summarizer";
-import { listMemoryFiles, readMemoryFile, resetMemoryFile, setMemoryFileAppendEnabled, syncMemoryFiles, writeMemoryFile } from "../memory/service";
+import { listMemoryFiles, readMemoryFile, resetMemoryFile, setMemoryFileAppendEnabled, syncMemoryFiles, writeMemoryFile, assertSafePathSegment, isMemoryFileName } from "../memory/service";
 import { memoryFileRepo } from "../db/repos/memoryFiles";
 import { analyzeImportedText, persistImported } from "../memory/importer";
 import { MEMORY_TEMPLATE, reorganizeMemoryWithTemplate } from "../memory/template";
 import type { MemoryKind, MemoryType } from "../types";
 import { addDays, formatDate } from "../utils/id";
+
+/** 记忆导入的输入上限：单次最多 200KB、最多切 20 块，避免一次请求打爆上游调用次数与账单。 */
+const MAX_IMPORT_BYTES = 200_000;
+const MAX_IMPORT_CHARS = 120_000;
+
+/**
+ * 校验 personaId / userId 是否可作为目录名使用。
+ * 返回错误文案；合法时返回 null。以前这两个值直接进 `resolve()`，`../..` 就能穿越到任意目录。
+ */
+function invalidPathIds(personaId: string | undefined, userId: string | undefined): string | null {
+  try {
+    assertSafePathSegment(personaId ?? "", "角色 ID");
+    assertSafePathSegment(userId ?? "", "用户 ID");
+    return null;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
 
 export async function memoryRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/memories", { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -82,6 +100,8 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.personaId || !body?.userId) {
       return reply.code(400).send({ error: "bad_request", message: "personaId/userId 必填" });
     }
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found" });
     const type = body.type ?? "daily";
@@ -110,6 +130,8 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.personaId || !body?.userId) {
       return reply.code(400).send({ error: "bad_request", message: "personaId / userId 必填" });
     }
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "角色不存在" });
     try {
@@ -120,9 +142,18 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/api/memories/import", { preHandler: [app.authenticate] }, async (request, reply) => {    const body = request.body as { personaId?: string; userId?: string; filename?: string; content?: string } | undefined;
+  app.post("/api/memories/import", { preHandler: [app.authenticate] }, async (request, reply) => {
+    const body = request.body as { personaId?: string; userId?: string; filename?: string; content?: string } | undefined;
     if (!body?.personaId || !body?.userId || !body?.content?.trim()) {
       return reply.code(400).send({ error: "bad_request", message: "personaId / userId / content 必填" });
+    }
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
+    if (Buffer.byteLength(body.content, "utf8") > MAX_IMPORT_BYTES || body.content.length > MAX_IMPORT_CHARS) {
+      return reply.code(413).send({
+        error: "payload_too_large",
+        message: `导入内容过大：单次最多 ${MAX_IMPORT_BYTES} 字节 / ${MAX_IMPORT_CHARS} 字符`,
+      });
     }
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "角色不存在" });
@@ -160,6 +191,8 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/memories/files", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { personaId, userId } = request.query as { personaId?: string; userId?: string };
     if (!personaId || !userId) return reply.code(400).send({ error: "bad_request" });
+    const idError = invalidPathIds(personaId, userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
     const persona = personaRepo.find(personaId);
     if (!persona) return reply.code(404).send({ error: "not_found" });
     return listMemoryFiles(persona, userId);
@@ -168,6 +201,8 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/memories/file", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { personaId, userId, name } = request.query as { personaId?: string; userId?: string; name?: string };
     if (!personaId || !userId || !name) return reply.code(400).send({ error: "bad_request" });
+    const idError = invalidPathIds(personaId, userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
     const content = readMemoryFile(personaId, userId, name);
     if (content === null) return reply.code(404).send({ error: "not_found" });
     const override = memoryFileRepo.find(personaId, userId, name);
@@ -184,10 +219,12 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.personaId || !body?.userId || !body?.name || body?.content === undefined) {
       return reply.code(400).send({ error: "bad_request", message: "personaId / userId / name / content 必填" });
     }
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "角色不存在" });
-    if (!/^[a-zA-Z0-9_.-]+$/.test(body.name) || body.name.includes("..")) {
-      return reply.code(400).send({ error: "bad_request", message: "非法的文件名" });
+    if (!isMemoryFileName(body.name)) {
+      return reply.code(400).send({ error: "bad_request", message: "只允许写入 MEMORY.md / USER.md / persona-state.md" });
     }
     writeMemoryFile(persona, body.userId, body.name, body.content);
     return { ok: true, name: body.name, userEdited: true };
@@ -198,10 +235,12 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.personaId || !body?.userId || !body?.name) {
       return reply.code(400).send({ error: "bad_request", message: "personaId / userId / name 必填" });
     }
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "角色不存在" });
-    if (!/^[a-zA-Z0-9_.-]+$/.test(body.name) || body.name.includes("..")) {
-      return reply.code(400).send({ error: "bad_request", message: "非法的文件名" });
+    if (!isMemoryFileName(body.name)) {
+      return reply.code(400).send({ error: "bad_request", message: "只允许重置 MEMORY.md / USER.md / persona-state.md" });
     }
     const content = resetMemoryFile(persona, body.userId, body.name);
     return { ok: true, name: body.name, content, userEdited: false };
@@ -213,8 +252,10 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     if (!body?.personaId || !body?.userId || !body?.name) {
       return reply.code(400).send({ error: "bad_request", message: "personaId / userId / name 必填" });
     }
-    if (!/^[a-zA-Z0-9_.-]+$/.test(body.name) || body.name.includes("..")) {
-      return reply.code(400).send({ error: "bad_request", message: "非法的文件名" });
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
+    if (!isMemoryFileName(body.name)) {
+      return reply.code(400).send({ error: "bad_request", message: "只允许操作 MEMORY.md / USER.md / persona-state.md" });
     }
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found", message: "角色不存在" });

@@ -1,7 +1,8 @@
 import type { ChatMessage, ContentPart, LLMChatOptions, LLMChatResult, ImageContentPart } from "../types";
 import { LLMError, normalizeUsage, contentToText, type LLMProvider } from "./provider";
-import { imageLimitFor, parseImageDataUrl, toGeminiPart, toImageDataUrl } from "./multimodal";
+import { imageLimitFor, parseImageDataUrl, toGeminiPart } from "./multimodal";
 import { fetchWithTimeout } from "../utils/http";
+import { downloadImageAsDataUrl } from "../attachments/service";
 import { capabilitiesFor, normalizeMaxTokens, type ModelCapabilities } from "./capabilities";
 
 export interface GoogleOptions {
@@ -32,14 +33,15 @@ async function imagePartToGemini(part: ImageContentPart): Promise<Record<string,
   if (!/^https?:\/\//i.test(url)) {
     throw new LLMError("Gemini 图片必须是 data:image/*;base64 或公网 https 地址", 400);
   }
-  const res = await fetchWithTimeout(url, { timeoutMs: 15000 });
-  if (!res.ok) throw new LLMError(`图片下载失败 (${res.status})`, 502);
   const limit = imageLimitFor("google");
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length > limit.maxBytes) {
-    throw new LLMError(`图片过大（${Math.round(buf.length / 1024)}KB），Gemini 单图上限 20MB`, 400);
+  // 统一走带 SSRF 校验的下载器：先解析并拒绝私网/环回/链路本地地址，再下载。
+  // 历史上这里直接 fetch 外链，用户可控 URL 可以借此访问内网服务。
+  let dataUrl: string;
+  try {
+    ({ dataUrl } = await downloadImageAsDataUrl(url, limit.maxBytes));
+  } catch (err) {
+    throw new LLMError(`图片下载失败：${(err as Error).message}`, 400);
   }
-  const { dataUrl } = toImageDataUrl(buf);
   return toGeminiPart({ ...part, image_url: { url: dataUrl } }, limit.mimes);
 }
 

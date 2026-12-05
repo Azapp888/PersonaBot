@@ -54,7 +54,7 @@ const HOST_RULES: HostRule[] = [
 ];
 
 /** 固定枚举 provider 到 addr 的默认地址（与 factory/dist 保持一致的默认值）。 */
-const PROVIDER_DEFAULT_BASE: Record<string, string> = {
+export const PROVIDER_DEFAULT_BASE: Record<string, string> = {
   openai: "https://api.openai.com/v1",
   deepseek: "https://api.deepseek.com/v1",
   anthropic: "https://api.anthropic.com",

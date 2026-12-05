@@ -105,6 +105,26 @@ pnpm start
 # 管理后台与 API 同时挂载在 http://localhost:3000
 ```
 
+### 安装后的初始化引导
+
+首次启动后打开管理后台并登录，未完成引导时会自动进入 `/setup`（登录页也会给出「首次使用」提示），
+不需要先读文档去逐个建模型：
+
+| 步骤 | 内容 | 说明 |
+| --- | --- | --- |
+| 01 安全基线 | 检查 `ADMIN_PASSWORD` / `JWT_SECRET` / `ENCRYPTION_KEY` | 仍是内置默认值或 `.env.example` 的占位文案时标记待加固；生产环境命中会拒绝启动 |
+| 02 模型提供商 | 选厂商（17 个预设，含默认 Base URL）、填 API Key | 一键调上游 `/models` 检测可用模型，密钥 AES-256-GCM 加密落库，接口只回传「是否已配置」 |
+| 03 启用模型 | 勾选要用的模型 | 默认预选常见对话模型，支持搜索、全选；检测结果可整批启用 |
+| 04 首个角色 | 角色名 + 人设提示词 | 可跳过，之后在「角色管理」里补全性格、技能与命令池 |
+| 05 完成 | 汇总配置并进入后台 | 同时给出 Bot 接入、角色完善、安全加固三件后续事项 |
+
+引导状态存在 `settings` 表的 `setupState` 键：
+
+- 未写入时按「老库」处理 —— 只要已有启用模型就算已完成，升级上来的实例不会被强制拉进引导；
+- 一进引导页就会把它固化为 `pending`（`POST /api/setup/begin`，幂等），否则启用第一个模型后会被上一条兼容逻辑立刻“判定完成”而踢出引导；
+- 「系统设置 → 系统信息与运维操作 → 重新运行初始化引导」可随时重开，不会清空已配模型与角色；
+- 引导页右上角可「跳过引导」，等价于标记完成。
+
 ### 前端代码分割
 
 管理后台按路由懒加载各页面（React.lazy + Suspense），图表等重依赖独立分包，
@@ -193,7 +213,7 @@ CI 流水线见 `.github/workflows/ci.yml`，在 push / PR 时执行 typecheck�
 
 ## 安全说明
 
-- **默认密钥保护**：`NODE_ENV=production` 时若 `ADMIN_PASSWORD` / `JWT_SECRET` / `ENCRYPTION_KEY` 仍为默认值会拒绝启动；开发环境仅告警。
+- **默认密钥保护**：`NODE_ENV=production` 时若 `ADMIN_PASSWORD` / `JWT_SECRET` / `ENCRYPTION_KEY` 仍为默认值会拒绝启动；开发环境仅告警。`.env.example` 里的占位文案（`please-change-this-...`）与内置默认值等价，同样会被判定为不安全。
 - **管理员密码哈希（可选）**：设置 `ADMIN_PASSWORD_HASH`（`scrypt$salt$hash`）后优先于明文密码校验，登录比较为常量时间。生成命令：
 
 ```bash
@@ -204,7 +224,13 @@ node packages/server/dist/scripts/hash-password.js "你的密码"
 - **鉴权**：除登录与健康检查外所有接口都需登录态，同时支持 `Authorization: Bearer`（API）与 httpOnly cookie（浏览器刷新），cookie 在生产环境带 `Secure`。
 - **登录限流**：同一 IP 15 分钟内最多 10 次登录尝试。
 - **CORS 默认关闭**：同源部署无需 CORS；如需跨域，通过 `CORS_ORIGINS` 显式白名单，不允许任意来源携带凭据。
-- **服务器 Agent 命令拦截**：内置灾难性命令黑名单（格式化、块设备写入、关机、递归删根、清空防火墙等），即便开启 Agent 也会拒绝执行。
+- **服务器 Agent 默认拒绝**：命令白名单（`AGENT_SHELL_ALLOWED_USERS` /「系统设置 → 文件与服务器 Agent」）为空时**不开放**——任何 QQ 用户都无法触发命令前缀，模型也不会拿到 `run_shell` 工具；只有显式列入白名单的用户才放行。命令前缀只认管理员配置的那一个（`/shell`、`!sh`、`!shell` 这些硬编码触发器已移除，前缀留空即关闭入口），且"前缀命令"与"模型工具调用"共用同一道授权闸门，工具执行前还会再校验一次。
+- **服务器 Agent 命令拦截**：内置灾难性与数据窃取类命令黑名单（格式化、块设备写入、关机、递归删根、清空防火墙、下载即执行、读取凭据/系统账号文件等），即便通过白名单授权也会拒绝执行。
+- **记忆文件路径隔离**：`personaId` / `userId` 作为目录名使用前会拒绝 `..`、路径分隔符与控制字符，并断言最终路径仍在 `data/memory` 之下；记忆文件只允许 `MEMORY.md` / `USER.md` / `persona-state.md` 三个名字，GET 请求不再触发建目录/落盘。
+- **仅 cookie 会话**：管理后台不再把 JWT 写入 `localStorage`，只使用 `httpOnly` + `SameSite=Lax` cookie；登出时按 `jti` 立即吊销，并下发 CSP（`default-src 'self'`）。
+- **敏感操作审计**：登录、登出、Bot/角色增删改、会话删除/重置、API Key 签发/删除、设置修改均写入 `system_logs`（`category=audit`）。
+- **日志默认不存正文**：模型请求只记录角色/长度/用量，不再把 System Prompt 与全部聊天原文写入运行日志。
+- **容器基线**：运行镜像使用非 root 用户、仅安装生产依赖（`--prod --frozen-lockfile`），并提供 `HEALTHCHECK`。
 - **网络超时**：所有外部请求（QQ / LLM / 绘画 / GitHub / 附件下载）均设超时，避免连接挂起与内存泄漏。
 - **日志脱敏**：Pino 日志对 `clientSecret` / `apiKey` / `password` 等字段做 redact；运行日志记录请求元信息、耗时与错误原因，为便于排障可能包含对话内容片段。
 
@@ -246,6 +272,7 @@ node packages/server/dist/scripts/backup.js 20
 | 分组 | 端点 |
 | --- | --- |
 | 鉴权 | `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me` |
+| 初始化引导 | `GET /api/setup/probe`（公开，仅返回是否已完成）、`GET /api/setup/status`、`GET /api/setup/presets`、`POST /api/setup/begin`、`POST /api/setup/complete`、`POST /api/setup/restart` |
 | Bot | `GET/POST /api/bots`、`PUT/DELETE /api/bots/:id`、`POST /api/bots/:id/toggle|restart`、`GET /api/bots/status` |
 | 角色 | `GET/POST /api/personas`、`PUT/DELETE /api/personas/:id`、`POST /api/personas/:id/simulate` |
 | 模型 | `GET/POST /api/models`、`POST /api/models/batch`、`PUT/DELETE /api/models/:id`、`POST /api/models/:id/test|discover`、`POST /api/models/discover`、`POST /api/models/vision-scan` |

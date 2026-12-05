@@ -24,8 +24,12 @@ const IMPORT_SYSTEM = `你是一个记忆整理助手。用户上传了与角色
 输出格式：
 {"entries":[{"date":"","title":"简短主题","content":"记忆正文"}]}`;
 
+/** 单块字符数与总块数上限：一次导入最多触发 20 次上游调用，避免放大成本与账单。 */
+const CHUNK_SIZE = 10_000;
+const MAX_CHUNKS = 20;
+
 /** 按行边界把长文本切成若干块，避免超出模型上下文。 */
-function chunkText(text: string, size = 6000): string[] {
+function chunkText(text: string, size = CHUNK_SIZE): string[] {
   const lines = text.split("\n");
   const chunks: string[] = [];
   let current = "";
@@ -74,7 +78,14 @@ export async function analyzeImportedText(
 
   const { provider } = resolveProviderForPersona(persona);
   const tz = settingsService.get().timezone;
-  const chunks = chunkText(text);
+  const allChunks = chunkText(text);
+  const chunks = allChunks.slice(0, MAX_CHUNKS);
+  if (allChunks.length > chunks.length) {
+    logger.warn(
+      { personaId: persona.id, userId, total: allChunks.length, used: chunks.length },
+      "memory import chunks truncated to上限",
+    );
+  }
   const entries: ImportedEntry[] = [];
 
   for (const piece of chunks) {

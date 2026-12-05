@@ -9,8 +9,10 @@ export interface ShellResult {
 }
 
 /**
- * 明确的灾难性命令黑名单：即便 Bot 已开启服务器 Agent，也拒绝执行，
- * 防止误删系统、破坏磁盘、关机或 fork 炸弹等不可逆操作。
+ * 灾难性与「数据窃取 / 横向移动」命令黑名单。
+ *
+ * 注意：黑名单不是安全边界（随便换个写法就能绕过），真正的边界是「白名单用户」；
+ * 这里只负责挡住最常见的破坏与窃取动作，并把命中原因回显给操作者。
  */
 const BLOCKED_PATTERNS: { re: RegExp; reason: string }[] = [
   { re: /:\s*\(\s*\)\s*\{[\s\S]*\}\s*;\s*:/, reason: "疑似 fork 炸弹" },
@@ -24,6 +26,17 @@ const BLOCKED_PATTERNS: { re: RegExp; reason: string }[] = [
   { re: /\bchmod\b[^\n]*-[a-z]*R[a-z]*[^\n]*\s\/\s*$/i, reason: "递归修改根目录权限" },
   { re: /\biptables\b[^\n]*\s-F\b/i, reason: "清空防火墙规则" },
   { re: /\b(userdel|groupdel)\b/i, reason: "删除系统用户/用户组" },
+  // —— 数据窃取 / 远程执行 / 横向移动 ——
+  { re: /(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?|perl|node)\b/i, reason: "下载并直接执行远端脚本" },
+  { re: /\b(powershell|pwsh)(\.exe)?\b[^\n]*(-enc|-encodedcommand|iex\b|invoke-expression)/i, reason: "PowerShell 编码或动态执行" },
+  { re: /\bnc\b[^\n]*\s-e\s/i, reason: "netcat 反弹 shell" },
+  { re: /\b(bash|sh)\s+-i\s+>&\s*\/dev\/tcp\//i, reason: "反弹 shell" },
+  { re: /\b(cat|type|less|more|head|tail|strings|grep|findstr)\b[^\n]*(\.env\b|personabot\.db|id_rsa|\.ssh[\\/]|credentials|\.npmrc)/i, reason: "读取凭据或数据库文件" },
+  { re: /\breg\s+(save|export)\b[^\n]*\b(SAM|SYSTEM|SECURITY)\b/i, reason: "导出系统凭据 hive" },
+  { re: /\bcertutil\b[^\n]*-urlcache/i, reason: "certutil 下载文件" },
+  { re: /\b(find|where)\b[^\n]*(\.db\b|-delete\b)/i, reason: "批量检索或删除数据库文件" },
+  { re: /\b(crontab\s+-r|schtasks\s+\/delete)\b/i, reason: "清空计划任务" },
+  { re: /\/etc\/(passwd|shadow|sudoers)\b/i, reason: "读取系统账号文件" },
 ];
 
 /** 返回拦截原因；命令安全则返回 null。 */
@@ -35,7 +48,7 @@ export function blockedCommandReason(command: string): string | null {
   return null;
 }
 
-/** 解析服务器 Agent 命令的用户白名单（逗号/换行/分号分隔）；空表示不限制。 */
+/** 解析服务器 Agent 命令的用户白名单（逗号/换行/分号分隔）；空表示未配置（= 不开放）。 */
 export function parseAllowedUsers(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
@@ -44,11 +57,30 @@ export function parseAllowedUsers(raw: string | undefined): string[] {
     .filter((u) => u.length > 0);
 }
 
-/** 判断指定用户是否被允许执行服务器 Agent 命令；白名单为空表示允许所有人。 */
+/**
+ * 判断指定用户是否被允许执行服务器 Agent 命令。
+ *
+ * 白名单为空时**默认拒绝**：历史上这里是 `return true`（空名单 = 允许所有人），
+ * 结果是任何 QQ 用户只要 Bot 勾了「服务器 Agent」就能拿到宿主机 shell。
+ * 现在只有显式写入白名单的用户才放行。
+ */
 export function isUserAllowedForShell(raw: string | undefined, userId: string): boolean {
   const allowed = parseAllowedUsers(raw);
-  if (!allowed.length) return true;
+  if (!allowed.length) return false;
+  if (!userId) return false;
   return allowed.includes(userId);
+}
+
+/**
+ * 是否应把 shell 工具暴露给模型。
+ * 与「前缀命令」走同一道授权闸门，避免工具路径绕开白名单。
+ */
+export function shouldExposeShellTool(
+  agentEnabled: boolean | undefined,
+  raw: string | undefined,
+  userId: string,
+): boolean {
+  return !!agentEnabled && isUserAllowedForShell(raw, userId);
 }
 
 /**

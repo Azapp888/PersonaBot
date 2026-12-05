@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import { config } from "../config";
 import { memoryRepo } from "../db/repos/memories";
 import { profileRepo } from "../db/repos/profiles";
@@ -22,8 +22,45 @@ export const MEMORY_FILE_NAMES = ["MEMORY.md", "USER.md", "persona-state.md"] as
  */
 export const APPEND_MARKER = "<!-- AI:APPEND -->";
 
+/** 记忆文件名只能是这三个：写入与追加都按白名单收口。 */
+export function isMemoryFileName(name: string): name is (typeof MEMORY_FILE_NAMES)[number] {
+  return (MEMORY_FILE_NAMES as readonly string[]).includes(name);
+}
+
+/** 路径段里不允许出现的字符：分隔符、控制字符，以及任何 `..` 上跳序列。 */
+const UNSAFE_SEGMENT = /[\\/\u0000-\u001f]|\.\./;
+
+/**
+ * 校验一个「作为目录名使用」的标识（角色 ID / 用户 ID）。
+ *
+ * 之前 `memoryDir()` 直接把 personaId / userId 拼进 `resolve()`，
+ * 传 `../../../../..` 就能把记忆文件读写到任意目录（已实测读到 `C:\Windows\win.ini`）。
+ * 这里只做**拒绝**、不改写：合法的 QQ openid / external id 原样通过，历史目录名不受影响。
+ */
+export function assertSafePathSegment(value: string, label = "路径段"): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) throw new Error(`非法${label}：不能为空`);
+  if (raw === "." || raw === "..") throw new Error(`非法${label}：不允许相对路径`);
+  if (UNSAFE_SEGMENT.test(raw)) throw new Error(`非法${label}：包含路径分隔符或上跳序列`);
+  return raw;
+}
+
+/** 记忆根目录（不含任何用户输入）。 */
+export function memoryRoot(): string {
+  return resolve(config.dataDir, "memory");
+}
+
+/** 计算记忆目录路径并做前缀断言，**不创建目录**（读操作不应产生副作用）。 */
+export function memoryDirPath(personaId: string, userId: string): string {
+  const base = memoryRoot();
+  const dir = resolve(base, assertSafePathSegment(personaId, "角色 ID"), assertSafePathSegment(userId, "用户 ID"));
+  // 即便上面的字符校验被绕过，落地路径也必须仍在 memory 根目录之下
+  if (dir !== base && !dir.startsWith(base + sep)) throw new Error("非法记忆路径：超出记忆根目录");
+  return dir;
+}
+
 function memoryDir(personaId: string, userId: string): string {
-  const dir = resolve(config.dataDir, "memory", personaId, userId);
+  const dir = memoryDirPath(personaId, userId);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -266,11 +303,19 @@ export function listMemories(personaId: string, userId: string): Memory[] {
   return memoryRepo.listByUser(personaId, userId);
 }
 
+/** 读取用的文件名净化：剥离非法字符后仍须是安全的 `.md` 名字。 */
+function safeReadName(name: string): string | null {
+  const safe = String(name ?? "").replace(/[^a-zA-Z0-9_.-]/g, "");
+  if (!safe || safe.includes("..") || !safe.endsWith(".md")) return null;
+  return safe;
+}
+
 export function readMemoryFile(personaId: string, userId: string, name: string): string | null {
-  const safe = name.replace(/[^a-zA-Z0-9_.-]/g, "");
+  const safe = safeReadName(name);
+  if (!safe) return null;
   const override = memoryFileRepo.find(personaId, userId, safe);
   if (override?.userEdited) return override.content;
-  const file = resolve(memoryDir(personaId, userId), safe);
+  const file = resolve(memoryDirPath(personaId, userId), safe);
   if (!existsSync(file)) return null;
   try {
     return readFileSync(file, "utf8");
@@ -279,11 +324,17 @@ export function readMemoryFile(personaId: string, userId: string, name: string):
   }
 }
 
-/** 列出（并确保生成）三个记忆文件，供后台编辑。 */
+/**
+ * 列出三个记忆文件。
+ *
+ * 这里**不再调用 `syncMemoryFiles`**：GET 请求不应该产生 `mkdir -p` + 落盘三个文件的副作用
+ * （原先配合路径穿越等于「一个 GET 就能在任意目录建目录并写文件」）。
+ * 落盘统一由写路径（手改保存 / AI 追加 / 每日记忆生成 / 注入前的读取）触发。
+ */
 export function listMemoryFiles(persona: Persona, userId: string): string[] {
-  syncMemoryFiles(persona, userId);
-  const dir = memoryDir(persona.id, userId);
+  const dir = memoryDirPath(persona.id, userId);
   const extra = (() => {
+    if (!existsSync(dir)) return [];
     try {
       return readdirSync(dir).filter((f) => f.endsWith(".md") && !MEMORY_FILE_NAMES.includes(f as any));
     } catch {
@@ -293,21 +344,23 @@ export function listMemoryFiles(persona: Persona, userId: string): string[] {
   return [...MEMORY_FILE_NAMES, ...extra];
 }
 
-/** 用户手动保存记忆文件：落库标记为「手动编辑」，并同步写盘。 */
+/** 用户手动保存记忆文件：落库标记为「手动编辑」，并同步写盘。只允许三个受管的记忆文件。 */
 export function writeMemoryFile(persona: Persona, userId: string, name: string, content: string): void {
-  const safe = name.replace(/[^a-zA-Z0-9_.-]/g, "");
-  if (!safe) throw new Error("非法文件名");
-  memoryFileRepo.save(persona.id, userId, safe, content, true);
-  const dir = memoryDir(persona.id, userId);
-  writeFileSync(resolve(dir, safe), content, "utf8");
+  if (!isMemoryFileName(name)) {
+    throw new Error("只允许写入 MEMORY.md / USER.md / persona-state.md");
+  }
+  memoryFileRepo.save(persona.id, userId, name, content, true);
+  writeFileSync(resolve(memoryDir(persona.id, userId), name), content, "utf8");
 }
 
 /** 放弃手动编辑，恢复为自动生成内容。 */
 export function resetMemoryFile(persona: Persona, userId: string, name: string): string {
-  const safe = name.replace(/[^a-zA-Z0-9_.-]/g, "");
-  memoryFileRepo.save(persona.id, userId, safe, "", false);
+  if (!isMemoryFileName(name)) {
+    throw new Error("只允许重置 MEMORY.md / USER.md / persona-state.md");
+  }
+  memoryFileRepo.save(persona.id, userId, name, "", false);
   syncMemoryFiles(persona, userId);
-  return readMemoryFile(persona.id, userId, safe) ?? "";
+  return readMemoryFile(persona.id, userId, name) ?? "";
 }
 
 /** 拆分文件为「用户原文」与「AI 追加区」两部分（标记之前为用户原文）。 */
@@ -347,10 +400,9 @@ export function appendToMemoryFile(
   name: string,
   newContent: string,
 ): number {
-  const safe = name.replace(/[^a-zA-Z0-9_.-]/g, "");
-  if (!safe) return 0;
+  if (!isMemoryFileName(name)) return 0;
 
-  const current = readMemoryFile(persona.id, userId, safe) ?? "";
+  const current = readMemoryFile(persona.id, userId, name) ?? "";
   const { base, appended } = splitAppendRegion(current);
 
   const existingKeys = new Set(
@@ -370,8 +422,8 @@ export function appendToMemoryFile(
   const next = `${basePart}\n\n${APPEND_MARKER}${nextAppended}`;
 
   const dir = memoryDir(persona.id, userId);
-  writeFileSync(resolve(dir, safe), next, "utf8");
-  memoryFileRepo.saveAppended(persona.id, userId, safe, next, basePart);
+  writeFileSync(resolve(dir, name), next, "utf8");
+  memoryFileRepo.saveAppended(persona.id, userId, name, next, basePart);
   return fresh.length;
 }
 
@@ -383,8 +435,8 @@ export function canAppendMemoryFile(
   globalEnabled: boolean,
 ): boolean {
   if (!globalEnabled) return false;
-  const safe = name.replace(/[^a-zA-Z0-9_.-]/g, "");
-  const record = memoryFileRepo.find(persona.id, userId, safe);
+  if (!isMemoryFileName(name)) return false;
+  const record = memoryFileRepo.find(persona.id, userId, name);
   if (!record || !record.userEdited || !record.appendEnabled) return false;
   return true;
 }
@@ -396,9 +448,8 @@ export function setMemoryFileAppendEnabled(
   name: string,
   enabled: boolean,
 ): boolean {
-  const safe = name.replace(/[^a-zA-Z0-9_.-]/g, "");
-  if (!safe) return false;
-  memoryFileRepo.setAppendEnabled(personaId, userId, safe, enabled);
+  if (!isMemoryFileName(name)) return false;
+  memoryFileRepo.setAppendEnabled(personaId, userId, name, enabled);
   return true;
 }
 
