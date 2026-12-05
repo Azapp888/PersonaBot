@@ -4,21 +4,25 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  # ---------------------------------------------------------------------------
+  # Windows 免安装包：内置 Node.js + 生产依赖，解压后运行 start.cmd
+  # ---------------------------------------------------------------------------
+  package-windows:
+    name: Package Windows
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      # 版本由 package.json 的 packageManager 字段决定，不要重复指定 version。
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -29,66 +33,250 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
-        run: pnpm -r typecheck
-
-      - name: Test
-        run: pnpm test
-
       - name: Build
         run: pnpm build
 
-      - name: Package server distribution
+      - name: Assemble portable bundle
+        shell: pwsh
         run: |
-          mkdir -p dist-release
-          cp package.json pnpm-workspace.yaml pnpm-lock.yaml README.md Dockerfile docker-compose.yml dist-release/
-          cp -r docs/readme dist-release/docs-readme
-          cp -r packages/server/dist dist-release/server-dist
-          cp -r packages/admin/dist dist-release/admin-dist
-          tar -czf personabot-${GITHUB_REF_NAME}-linux-amd64.tar.gz -C dist-release .
-          sha256sum personabot-${GITHUB_REF_NAME}-linux-amd64.tar.gz > personabot-${GITHUB_REF_NAME}-linux-amd64.tar.gz.sha256
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $name = "personabot-$version-windows-x64"
+          $root = Join-Path $PWD $name
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          New-Item -ItemType Directory -Force -Path @(
+            "$root\node",
+            "$root\packages\server",
+            "$root\data",
+            "$root\logs"
+          ) | Out-Null
+
+          Copy-Item -Path "packages\server\dist" -Destination "$root\packages\server\dist" -Recurse -Force
+          Copy-Item -Path "packages\server\package.json" -Destination "$root\packages\server\package.json" -Force
+          New-Item -ItemType Directory -Force -Path "$root\packages\server\public" | Out-Null
+          Copy-Item -Path "packages\admin\dist\*" -Destination "$root\packages\server\public" -Recurse -Force
+          Copy-Item -Path @("package.json", "pnpm-workspace.yaml", ".env.example", "README.md") -Destination $root -Force
+          Copy-Item -Path "docs" -Destination "$root\docs" -Recurse -Force
+
+          # 使用 npm 生成扁平的生产依赖目录，避免把 pnpm 的 workspace 链接带进安装包。
+          Push-Location "packages\server"
+          try {
+            npm install --omit=dev --no-audit --no-fund
+          } finally {
+            Pop-Location
+          }
+          Copy-Item -Path "packages\server\node_modules" -Destination "$root\packages\server\node_modules" -Recurse -Force
+
+          # 内置 Node.js 运行时，目标机器无需预装 Node。
+          Copy-Item -Path (Get-Command node).Source -Destination "$root\node\node.exe" -Force
+
+          $start = @(
+            '@echo off',
+            'setlocal',
+            'cd /d "%~dp0"',
+            'if not exist ".env" (',
+            '  echo [PersonaBot] Create .env from .env.example first.',
+            '  echo [PersonaBot] Set ADMIN_PASSWORD, JWT_SECRET and ENCRYPTION_KEY before starting.',
+            '  pause',
+            '  exit /b 1',
+            ')',
+            'if not exist "data" mkdir "data"',
+            'if not exist "logs" mkdir "logs"',
+            'set NODE_ENV=production',
+            'set HOST=0.0.0.0',
+            'set PORT=3000',
+            'set DATA_DIR=%~dp0data',
+            'set LOG_DIR=%~dp0logs',
+            'set PERSONABOT_DEPLOY=standalone',
+            '"%~dp0node\node.exe" "%~dp0packages\server\dist\index.js"',
+            'echo.',
+            'echo [PersonaBot] Server stopped. Press any key to close.',
+            'pause >nul'
+          )
+          Set-Content -Path "$root\start.cmd" -Value $start -Encoding ascii
+
+          if (Test-Path "$name.zip") { Remove-Item "$name.zip" -Force }
+          Compress-Archive -Path $root -DestinationPath "$name.zip" -CompressionLevel Optimal
+
+      - uses: actions/upload-artifact@v4
         with:
-          generate_release_notes: true
-          files: |
-            personabot-*-linux-amd64.tar.gz
-            personabot-*-linux-amd64.tar.gz.sha256
+          name: windows-package
+          path: personabot-*-windows-x64.zip
+          if-no-files-found: error
 
-  docker:
+  # ---------------------------------------------------------------------------
+  # Linux 免安装包：内置 Node.js + 生产依赖，解压后运行 ./start.sh
+  # ---------------------------------------------------------------------------
+  package-linux:
+    name: Package Linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Assemble portable bundle
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          NAME="personabot-${VERSION}-linux-x64"
+
+          mkdir -p "$NAME/node" "$NAME/packages/server/public" "$NAME/data" "$NAME/logs"
+          cp -r packages/server/dist "$NAME/packages/server/dist"
+          cp packages/server/package.json "$NAME/packages/server/package.json"
+          cp -r packages/admin/dist/. "$NAME/packages/server/public/"
+          cp package.json pnpm-workspace.yaml .env.example README.md "$NAME/"
+          cp -r docs "$NAME/docs"
+
+          # 扁平化生产依赖，避免 pnpm workspace 链接在目标机器上失效。
+          (cd packages/server && npm install --omit=dev --no-audit --no-fund)
+          cp -r packages/server/node_modules "$NAME/packages/server/node_modules"
+
+          # 内置 Node.js 运行时。
+          cp "$(command -v node)" "$NAME/node/node"
+          chmod +x "$NAME/node/node"
+
+          cat > "$NAME/start.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$(dirname "$0")"
+          if [ ! -f .env ]; then
+            echo "[PersonaBot] 请先把 .env.example 复制为 .env，并设置 ADMIN_PASSWORD / JWT_SECRET / ENCRYPTION_KEY。" >&2
+            exit 1
+          fi
+          mkdir -p data logs
+          export NODE_ENV=production
+          export HOST="${HOST:-0.0.0.0}"
+          export PORT="${PORT:-3000}"
+          export DATA_DIR="$PWD/data"
+          export LOG_DIR="$PWD/logs"
+          export PERSONABOT_DEPLOY=standalone
+          exec "$PWD/node/node" "$PWD/packages/server/dist/index.js"
+          SH
+          chmod +x "$NAME/start.sh"
+
+          tar -czf "$NAME.tar.gz" "$NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: personabot-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 部署包：源码 + 前后端构建产物 + Dockerfile / Compose，适合自行定制部署
+  # ---------------------------------------------------------------------------
+  package-deploy:
+    name: Package deployment bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Assemble deployment bundle
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          NAME="personabot-${VERSION}-deploy"
+
+          mkdir -p "$NAME/packages/server/dist" "$NAME/packages/admin/dist"
+          rsync -a \
+            --exclude '.git' \
+            --exclude 'node_modules' \
+            --exclude 'data' \
+            --exclude 'logs' \
+            --exclude 'packages/*/dist' \
+            --exclude 'dist-release' \
+            ./ "$NAME/"
+          cp -r packages/server/dist/. "$NAME/packages/server/dist/"
+          cp -r packages/admin/dist/. "$NAME/packages/admin/dist/"
+
+          tar -czf "$NAME.tar.gz" "$NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-package
+          path: personabot-*-deploy.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Docker 镜像：推送到 GitHub Container Registry
+  # ---------------------------------------------------------------------------
+  docker:
+    name: Publish Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Read version
         id: version
         run: |
-          VERSION=$(node -p 'require("./package.json").version')
+          VERSION=$(node -p "require('./package.json').version")
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Build image (amd64 verification)
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: false
-          load: true
+          push: true
           platforms: linux/amd64
-          tags: personabot:${{ steps.version.outputs.value }}
+          tags: |
+            ghcr.io/azapp888/personabot:${{ steps.version.outputs.value }}
+            ghcr.io/azapp888/personabot:latest
           build-args: |
             GIT_COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
-      - name: Smoke test container
+      - name: Smoke test pushed image
         run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/azapp888/personabot:${{ steps.version.outputs.value }}"
           docker run -d --name smoke -p 3000:3000 \
-            -e NODE_ENV=production -e HOST=0.0.0.0 \
-            personabot:${{ steps.version.outputs.value }}
+            -e NODE_ENV=production \
+            -e HOST=0.0.0.0 \
+            -e ADMIN_PASSWORD=smoke-test-password-123 \
+            -e JWT_SECRET=smoke-test-jwt-secret-0123456789abcdef \
+            -e ENCRYPTION_KEY=smoke-test-encryption-key-0123456789 \
+            "$IMAGE"
           ok=0
           for i in $(seq 1 30); do
             if curl -sf http://localhost:3000/api/health >/dev/null 2>&1; then
@@ -101,3 +289,83 @@ jobs:
           docker logs smoke || true
           docker rm -f smoke
           test "$ok" = "1"
+
+  # ---------------------------------------------------------------------------
+  # 发布：汇总所有产物、生成校验和与 Release 页面
+  # ---------------------------------------------------------------------------
+  release:
+    name: Publish GitHub Release
+    needs: [package-windows, package-linux, package-deploy, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp {} release-assets/ \;
+          ls -lh release-assets
+          cd release-assets
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          cat > RELEASE_NOTES.tpl <<'EOF'
+          # PersonaBot v__VERSION__
+
+          本版本包含全量安全审计修复、首次安装引导与发布流程重构。完整说明见 [安全审计修复与近期更新报告](https://github.com/Azapp888/PersonaBot/blob/main/docs/REPORT-2026-12-05-security-audit.md)。
+
+          ## 下载
+
+          | 文件 | 平台 | 使用方式 |
+          | --- | --- | --- |
+          | `personabot-__VERSION__-windows-x64.zip` | Windows x64 | 解压后复制 `.env.example` 为 `.env`，填好密钥，双击 `start.cmd` |
+          | `personabot-__VERSION__-linux-x64.tar.gz` | Linux x64 | 解压后复制 `.env.example` 为 `.env`，填好密钥，运行 `./start.sh` |
+          | `personabot-__VERSION__-deploy.tar.gz` | 通用部署 | 源码 + 前后端构建产物 + Dockerfile / Compose |
+          | `SHA256SUMS.txt` | 校验 | `sha256sum -c SHA256SUMS.txt` |
+
+          > 免安装包已内置 Node.js 运行时，目标机器无需预装 Node；生产环境必须设置非默认的 `ADMIN_PASSWORD` / `JWT_SECRET` / `ENCRYPTION_KEY`。
+
+          ## Docker
+
+          ```bash
+          docker pull ghcr.io/azapp888/personabot:__VERSION__
+          docker pull ghcr.io/azapp888/personabot:latest
+          ```
+
+          ```bash
+          docker run -d --name personabot \
+            --env-file .env \
+            -p 3000:3000 \
+            -v "$PWD/data:/app/data" \
+            -v "$PWD/logs:/app/logs" \
+            ghcr.io/azapp888/personabot:__VERSION__
+          ```
+
+          ## 升级提示
+
+          - 管理后台会话已改为 httpOnly cookie，升级后需重新登录。
+          - 服务器 Agent 白名单为空时保持关闭；需要时显式配置 `AGENT_SHELL_ALLOWED_USERS`。
+          - Base URL 会拒绝私网 / 环回地址与内嵌凭据，自建模型请通过受信任网关暴露。
+          EOF
+          sed "s/__VERSION__/${VERSION}/g" RELEASE_NOTES.tpl > RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PersonaBot ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          files: release-assets/*
+          fail_on_unmatched_files: true

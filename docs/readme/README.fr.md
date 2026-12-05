@@ -1,6 +1,7 @@
 # PersonaBot
 
 [![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azapp888/PersonaBot?display_name=tag)](https://github.com/Azapp888/PersonaBot/releases/latest)
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Rapport de sécurité (chinois)](../REPORT-2026-12-05-security-audit.md)
 
@@ -13,6 +14,16 @@ Cette version apporte également :
 - **Journalisation complète** : les journaux de messages retiennent « ce qui a été dit », les journaux d'exécution retiennent « ce qui a été fait, combien de temps cela a pris et pourquoi cela a échoué », avec filtres, pagination et export JSON / Markdown ;
 - **Mémoire par couches et gouvernance des conversations** : synthèses glissantes + fenêtre glissante + mémoire centrale + injection incrémentale, avec migration à l'expiration de session et garde-fou d'état ;
 - **Assistant de configuration initiale** : après connexion, une instance non initialisée est guidée par la base de sécurité, la configuration du fournisseur, l'activation des modèles et la première persona ; les mises à niveau avec des modèles déjà actifs ne sont pas forcées dans l'assistant.
+
+## Téléchargements et versions
+
+- **Dernière version** : [GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest) (toutes les versions : [releases](https://github.com/Azapp888/PersonaBot/releases))
+- **Image Docker** : `docker pull ghcr.io/azapp888/personabot:latest` (si le paquet est privé, lancez d'abord `docker login ghcr.io -u Azapp888`)
+- **Fichiers publiés** :
+  - `personabot-<version>-windows-x64.zip` : paquet portable Windows avec Node.js ; dézipper, copier `.env.example` vers `.env`, puis lancer `start.cmd` ;
+  - `personabot-<version>-linux-x64.tar.gz` : paquet portable Linux avec Node.js ; extraire, copier `.env.example` vers `.env`, puis lancer `./start.sh` ;
+  - `personabot-<version>-deploy.tar.gz` : paquet de déploiement (code + artefacts de build + Dockerfile / Compose) ;
+  - `SHA256SUMS.txt` : sommes de contrôle SHA-256 des fichiers ci-dessus.
 
 ## Mises à jour récentes (2026-12)
 

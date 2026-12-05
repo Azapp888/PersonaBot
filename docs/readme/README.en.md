@@ -1,6 +1,7 @@
 # PersonaBot
 
 [![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azapp888/PersonaBot?display_name=tag)](https://github.com/Azapp888/PersonaBot/releases/latest)
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Security report (Chinese)](../REPORT-2026-12-05-security-audit.md)
 
@@ -13,6 +14,16 @@ The current version also provides:
 - **Complete logging**: message logs record "what was said", run logs record "what happened, how long it took, why it failed", with filtering, paging and JSON / Markdown export;
 - **Layered memory and conversation governance**: rolling summaries + sliding window + core memory + incremental injection, together with session-timeout migration and a state guardrail;
 - **First-run setup wizard**: after login, an uninitialized instance is guided through the security baseline, provider setup, model enabling and the first persona; upgrades that already have models are not forced into the wizard.
+
+## Downloads and releases
+
+- **Latest release**: [GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest) (all versions: [releases](https://github.com/Azapp888/PersonaBot/releases))
+- **Docker image**: `docker pull ghcr.io/azapp888/personabot:latest` (if the package is private, run `docker login ghcr.io -u Azapp888` first)
+- **Release assets**:
+  - `personabot-<version>-windows-x64.zip`: portable Windows bundle with Node.js; unzip, copy `.env.example` to `.env`, then run `start.cmd`;
+  - `personabot-<version>-linux-x64.tar.gz`: portable Linux bundle with Node.js; extract, copy `.env.example` to `.env`, then run `./start.sh`;
+  - `personabot-<version>-deploy.tar.gz`: deployment package (source + build output + Dockerfile / Compose);
+  - `SHA256SUMS.txt`: SHA-256 checksums for the files above.
 
 ## Recent updates (2026-12)
 

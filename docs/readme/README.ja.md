@@ -1,6 +1,7 @@
 # PersonaBot
 
 [![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azapp888/PersonaBot?display_name=tag)](https://github.com/Azapp888/PersonaBot/releases/latest)
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [セキュリティレポート（中国語）](../REPORT-2026-12-05-security-audit.md)
 
@@ -13,6 +14,16 @@
 - **完全なログ体系**：メッセージログは「何を話したか」、実行ログは「何をしたか、所要時間、失敗理由」を記録し、絞り込み・ページ送り・JSON / Markdown エクスポートに対応。
 - **階層記憶と会話管理**：ローリング要約 + スライディングウィンドウ + コア記憶 + 差分注入に、セッションタイムアウト時の移行と状態ガードレールを組み合わせ；
 - **初回セットアップウィザード**：ログイン後、未初期化のインスタンスはセキュリティ基準、プロバイダー設定、モデル有効化、最初のペルソナ作成へ案内されます。既存モデルがあるアップグレードは強制されません。
+
+## ダウンロードとリリース
+
+- **最新リリース**：[GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest)（すべてのバージョン：[releases](https://github.com/Azapp888/PersonaBot/releases)）
+- **Docker イメージ**：`docker pull ghcr.io/azapp888/personabot:latest`（非公開の場合は先に `docker login ghcr.io -u Azapp888`）
+- **リリース成果物**：
+  - `personabot-<バージョン>-windows-x64.zip`：Node.js 同梱の Windows ポータブル版。解凍後 `.env.example` を `.env` にコピーし、`start.cmd` を実行。
+  - `personabot-<バージョン>-linux-x64.tar.gz`：Node.js 同梱の Linux ポータブル版。展開後 `.env.example` を `.env` にコピーし、`./start.sh` を実行。
+  - `personabot-<バージョン>-deploy.tar.gz`：デプロイパッケージ（ソース + ビルド成果物 + Dockerfile / Compose）。
+  - `SHA256SUMS.txt`：上記ファイルの SHA-256 チェックサム。
 
 ## 最近の更新（2026-12）
 

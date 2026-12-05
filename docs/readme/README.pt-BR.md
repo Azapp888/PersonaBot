@@ -1,6 +1,7 @@
 # PersonaBot
 
 [![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azapp888/PersonaBot?display_name=tag)](https://github.com/Azapp888/PersonaBot/releases/latest)
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Relatório de segurança (chinês)](../REPORT-2026-12-05-security-audit.md)
 
@@ -13,6 +14,16 @@ A versão atual também oferece:
 - **Registro completo**: os logs de mensagens guardam "o que foi dito" e os logs de execução guardam "o que aconteceu, quanto tempo levou e por que falhou", com filtros, paginação e exportação em JSON / Markdown;
 - **Memória em camadas e governança de conversas**: resumos rolantes + janela deslizante + memória central + injeção incremental, junto com migração por expiração de sessão e uma barreira de estado;
 - **Assistente de configuração inicial**: após o login, uma instância não inicializada é guiada pela linha de base de segurança, configuração do provedor, ativação de modelos e criação da primeira persona; atualizações que já possuem modelos ativos não são forçadas ao assistente.
+
+## Downloads e versões
+
+- **Versão mais recente**: [GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest) (todas as versões: [releases](https://github.com/Azapp888/PersonaBot/releases))
+- **Imagem Docker**: `docker pull ghcr.io/azapp888/personabot:latest` (se o pacote for privado, execute antes `docker login ghcr.io -u Azapp888`)
+- **Arquivos publicados**:
+  - `personabot-<versão>-windows-x64.zip`: pacote portátil do Windows com Node.js; extraia, copie `.env.example` para `.env` e execute `start.cmd`.
+  - `personabot-<versão>-linux-x64.tar.gz`: pacote portátil do Linux com Node.js; extraia, copie `.env.example` para `.env` e execute `./start.sh`.
+  - `personabot-<versão>-deploy.tar.gz`: pacote de implantação (código + artefatos de build + Dockerfile / Compose).
+  - `SHA256SUMS.txt`: somas de verificação SHA-256 dos arquivos acima.
 
 ## Atualizações recentes (2026-12)
 

@@ -1,6 +1,7 @@
 # PersonaBot
 
 [![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azapp888/PersonaBot?display_name=tag)](https://github.com/Azapp888/PersonaBot/releases/latest)
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [보안 보고서(중국어)](../REPORT-2026-12-05-security-audit.md)
 
@@ -13,6 +14,16 @@
 - **완전한 로그 체계**: 메시지 로그는 "무엇을 말했는지", 실행 로그는 "무엇을 했는지, 얼마나 걸렸는지, 왜 실패했는지"를 기록하며 필터링, 페이지 이동, JSON / Markdown 내보내기를 지원합니다.
 - **계층 기억과 대화 관리**: 롤링 요약 + 슬라이딩 윈도 + 핵심 기억 + 증분 주입에 세션 타임아웃 마이그레이션과 상태 가드레일을 결합했습니다.
 - **최초 실행 설정 마법사**: 로그인 후 아직 초기화되지 않은 인스턴스는 보안 기준, 공급자 설정, 모델 활성화, 첫 페르소나 생성 단계로 안내됩니다. 이미 활성화된 모델이 있는 업그레이드 인스턴스는 강제로 진입하지 않습니다.
+
+## 다운로드 및 릴리스
+
+- **최신 릴리스**: [GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest) (전체 버전: [releases](https://github.com/Azapp888/PersonaBot/releases))
+- **Docker 이미지**: `docker pull ghcr.io/azapp888/personabot:latest` (비공개인 경우 먼저 `docker login ghcr.io -u Azapp888`)
+- **릴리스 산출물**:
+  - `personabot-<버전>-windows-x64.zip`: Node.js 내장 Windows 포터블 패키지. 압축 해제 후 `.env.example`을 `.env`로 복사하고 `start.cmd` 실행.
+  - `personabot-<버전>-linux-x64.tar.gz`: Node.js 내장 Linux 포터블 패키지. 압축 해제 후 `.env.example`을 `.env`로 복사하고 `./start.sh` 실행.
+  - `personabot-<버전>-deploy.tar.gz`: 배포 패키지(소스 + 빌드 산출물 + Dockerfile / Compose).
+  - `SHA256SUMS.txt`: 위 파일의 SHA-256 체크섬.
 
 ## 최근 업데이트(2026-12)
 

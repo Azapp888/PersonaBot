@@ -1,6 +1,7 @@
 # PersonaBot
 
 [![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azapp888/PersonaBot?display_name=tag)](https://github.com/Azapp888/PersonaBot/releases/latest)
 
 [简体中文](README.md) | [English](docs/readme/README.en.md) | [繁體中文](docs/readme/README.zh-TW.md) | [日本語](docs/readme/README.ja.md) | [한국어](docs/readme/README.ko.md) | [Español](docs/readme/README.es.md) | [Français](docs/readme/README.fr.md) | [Deutsch](docs/readme/README.de.md) | [Português (Brasil)](docs/readme/README.pt-BR.md) | [安全修复报告](docs/REPORT-2026-12-05-security-audit.md)
 
@@ -13,6 +14,16 @@
 - **完整日志体系**：消息日志记录「说了什么」，运行日志记录「做了什么、耗时、为何失败」，支持筛选、分页与 JSON / Markdown 导出；
 - **分层记忆与会话治理**：滚动摘要 + 滑动窗口 + 核心记忆 + 增量注入，配合会话超时迁移与状态护栏；
 - **首次安装引导**：登录后自动检查安全基线、接入模型、启用模型并创建首个角色，老库升级不会被强制打断。
+
+## 下载与发布
+
+- **最新版本**：[GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest)（全部版本：[releases](https://github.com/Azapp888/PersonaBot/releases)）
+- **Docker 镜像**：`docker pull ghcr.io/azapp888/personabot:latest`（若镜像为私有，先执行 `docker login ghcr.io -u Azapp888`）
+- **发布产物**：
+  - `personabot-<版本>-windows-x64.zip`：Windows 免安装包（内置 Node.js），解压后复制 `.env.example` 为 `.env`，再运行 `start.cmd`；
+  - `personabot-<版本>-linux-x64.tar.gz`：Linux 免安装包（内置 Node.js），解压后复制 `.env.example` 为 `.env`，再运行 `./start.sh`；
+  - `personabot-<版本>-deploy.tar.gz`：部署包（源码 + 前后端构建产物 + Dockerfile / Compose）；
+  - `SHA256SUMS.txt`：以上文件的 SHA-256 校验和。
 
 ## 近期更新（2026-12）
 

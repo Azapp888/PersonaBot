@@ -219,3 +219,23 @@ GitHub Actions 在 `pnpm/action-setup@v4` 步骤失败：
   - `packages/admin/src/lib/api.ts`
   - `packages/admin/src/lib/auth.tsx`
   - `packages/admin/src/pages/Personas.tsx`
+
+---
+
+## 10. 发布产物与下载
+
+Release 工作流已重构，打 `v*` 标签后自动构建并发布：
+
+| 产物 | 说明 |
+| --- | --- |
+| `personabot-<版本>-windows-x64.zip` | Windows 免安装包，内置 Node.js 运行时与生产依赖，解压后运行 `start.cmd` |
+| `personabot-<版本>-linux-x64.tar.gz` | Linux 免安装包，内置 Node.js 运行时与生产依赖，解压后运行 `./start.sh` |
+| `personabot-<版本>-deploy.tar.gz` | 部署包：源码 + 前后端构建产物 + Dockerfile / Compose |
+| `SHA256SUMS.txt` | 所有发布产物的 SHA-256 校验和 |
+
+Docker 镜像同时推送到 GitHub Container Registry：
+
+- `ghcr.io/azapp888/personabot:<版本>`
+- `ghcr.io/azapp888/personabot:latest`
+
+发布页会附上安装步骤、Docker 运行命令与升级提示，README 顶部提供 Release 徽章与下载入口。
