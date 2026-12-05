@@ -96,7 +96,13 @@ jobs:
           Set-Content -Path "$root\start.cmd" -Value $start -Encoding ascii
 
           if (Test-Path "$name.zip") { Remove-Item "$name.zip" -Force }
-          Compress-Archive -Path $root -DestinationPath "$name.zip" -CompressionLevel Optimal
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+          if (Test-Path $sevenZip) {
+            & $sevenZip a -tzip "$name.zip" $name | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+          } else {
+            Compress-Archive -Path $root -DestinationPath "$name.zip" -CompressionLevel Optimal
+          }
 
       - uses: actions/upload-artifact@v4
         with:
