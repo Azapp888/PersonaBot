@@ -1,6 +1,8 @@
 # PersonaBot
 
-[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md)
+[![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+
+[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Sicherheitsbericht (Chinesisch)](../REPORT-2026-12-05-security-audit.md)
 
 Leichtgewichtiges Verwaltungssystem für QQ-Rollenspiel-Bots. Jeder QQ-Bot ist an eine Persona gebunden und spricht immer in deren Identität. Prompts, Skill-Plugins, Befehlspools und Zeichnungseinstellungen lassen sich im Admin-Bereich konfigurieren. Das Gedächtnissystem nutzt geschichtete Zusammenfassungen mit Zeitbewusstsein, und mehrere Bots können unabhängig betrieben werden.
 
@@ -9,7 +11,16 @@ Die aktuelle Version bietet zusätzlich:
 - **Modellverwaltung pro Anbieter**: Name / Base-URL / Schlüssel je Anbieterkarte zentral konfigurieren, verfügbare Modelle mit einem Klick ermitteln, multimodale Fähigkeiten scannen und echte Marken-Icons verwenden;
 - **Bild- und Dateiverständnis**: akzeptiert QQ-Bilder und Anhänge; kann das Hauptmodell keine Bilder lesen, transkribiert ein Vision-Nebenmodell sie und die Anfrage wird erneut gesendet;
 - **Vollständige Protokollierung**: Nachrichtenprotokolle halten „was gesagt wurde“ fest, Ausführungsprotokolle halten „was geschah, wie lange es dauerte und warum es fehlschlug“ fest, inklusive Filter, Seitenwechsel und JSON-/Markdown-Export;
-- **Geschichtetes Gedächtnis und Gesprächsführung**: rollierende Zusammenfassungen + Schiebefenster + Kerngedächtnis + inkrementelle Injektion, zusammen mit Sitzungs-Timeout-Migration und einer Status-Leitplanke.
+- **Geschichtetes Gedächtnis und Gesprächsführung**: rollierende Zusammenfassungen + Schiebefenster + Kerngedächtnis + inkrementelle Injektion, zusammen mit Sitzungs-Timeout-Migration und einer Status-Leitplanke;
+- **Einrichtungsassistent beim ersten Start**: Nach der Anmeldung wird eine nicht initialisierte Instanz durch Sicherheitsbasis, Anbieter-Einrichtung, Modellaktivierung und die erste Persona geführt; Upgrades mit bereits aktiven Modellen werden nicht hineingezwungen.
+
+## Aktuelle Updates (2026-12)
+
+- **26 Sicherheitskorrekturen** aus dem vollständigen Audit abgeschlossen: Path Traversal, Agent-Befehlsausführung, Skill-Injection, Supply Chain des Updaters, Log-/Sitzungslecks, SSRF, Wiederverwendung von Base-URL-Anmeldedaten und Container-Basis.
+- Admin-Sitzungen nutzen jetzt **ausschließlich httpOnly-Cookies**; Logout widerruft das Token per `jti`, und CSP ist aktiviert.
+- Simulationen laufen standardmäßig im **Dry-Run**: keine Gespräche, Statistiken oder Erinnerungen werden geschrieben, und sie lassen sich jederzeit abbrechen.
+- Einrichtungsassistent und mehrsprachige Dokumentation ergänzt; Versionskonflikt bei `pnpm/action-setup` in GitHub Actions behoben.
+- Details: [Sicherheitsaudit- und Update-Bericht (Chinesisch)](../REPORT-2026-12-05-security-audit.md).
 
 ## Technologie-Stack
 
@@ -200,12 +211,19 @@ node packages/server/dist/scripts/hash-password.js "your-password"
 ```
 
 - **Verschlüsselung sensibler Felder**: QQ-ClientSecret, LLM-API-Schlüssel, Zeichnungsschlüssel und GitHub-Token werden mit AES-256-GCM gespeichert; die API meldet nur, ob etwas konfiguriert ist, und gibt nie Klartext zurück.
-- **Authentifizierung**: Alle Endpunkte außer Anmeldung und Health-Check benötigen eine Sitzung, entweder per `Authorization: Bearer` (API) oder httpOnly-Cookie (Browser-Neuladen); Cookies nutzen in der Produktion `Secure`.
-- **Anmelde-Ratenbegrenzung**: höchstens 10 Anmeldeversuche pro IP in 15 Minuten.
+- **Authentifizierung**: Alle Endpunkte außer Anmeldung und Health-Check benötigen eine Sitzung. Die Admin-Oberfläche nutzt ausschließlich httpOnly-Cookies und speichert keine JWTs im Browser; API-Clients können weiterhin `Authorization: Bearer` verwenden. Cookies nutzen in der Produktion `Secure`, und Logout widerruft das Token per `jti`.
+- **Anmelde-Ratenbegrenzung**: höchstens 10 Versuche pro IP und pro Konto in 15 Minuten; erfolgreiche und fehlgeschlagene Anmeldungen werden auditiert.
 - **CORS standardmäßig deaktiviert**: Same-Origin-Betrieb braucht kein CORS; für Cross-Origin die erlaubten Ursprünge explizit in `CORS_ORIGINS` angeben, damit Anmeldedaten nie an beliebige Ursprünge zurückgespiegelt werden.
-- **Blockierung von Server-Agent-Befehlen**: Eine integrierte Sperrliste katastrophaler Befehle (Formatieren, direkte Blockgeräte-Schreibzugriffe, Herunterfahren, rekursives Löschen der Wurzel, Leeren der Firewall und Ähnliches) wird auch bei aktiviertem Agent abgelehnt.
+- **Server-Agent standardmäßig geschlossen**: eine leere Allowlist (`AGENT_SHELL_ALLOWED_USERS`) bedeutet geschlossen; nur das vom Administrator konfigurierte eine Präfix wird erkannt, und Tool-Aufrufe werden vor der Ausführung erneut autorisiert.
+- **Blockierung von Server-Agent-Befehlen**: auch Download-and-Execute, Lesen von Anmeldedaten-/Systemkontodateien usw. werden abgelehnt.
+- **Pfadisolation der Gedächtnisdateien**: `personaId` / `userId` lehnen `..`, Pfadtrenner und Steuerzeichen ab; der finale Pfad muss unter `data/memory` liegen, und nur `MEMORY.md` / `USER.md` / `persona-state.md` dürfen geschrieben werden.
+- **Base-URL und Anmeldedaten**: Einstellungen, Modell-, Anbieter-, Zeichnungs- und Such-URLs werden validiert; Nicht-http(s), eingebettete Anmeldedaten sowie private/loopback-Adressen werden abgelehnt; nach einem Hostwechsel der API Base wird kein gespeicherter Schlüssel wiederverwendet.
+- **Audit sensibler Aktionen**: Anmeldung/Abmeldung, Bot-/Persona-Änderungen, Gesprächslöschung/-reset, API-Key-Ausgabe/-Löschung, Einstellungen, Modelle/Anbieter und Suchanbieter werden in `system_logs` (`category=audit`) geschrieben.
+- **Keine Chat-Inhalte in Logs**: Modellanfragen erfassen nur Rolle/Länge/Usage; System-Prompts und vollständige Gespräche werden nicht mehr in Ausführungsprotokolle geschrieben, und alte Log-Details werden beim Lesen/Export maskiert.
+- **Simulation isoliert**: Der Admin-Simulator nutzt standardmäßig Dry-Run und schreibt keine Gespräche, Nachrichtenlogs, Statistiken oder Erinnerungen; Schließen des Modals bricht den Stream ab.
+- **Container-Basis**: Laufzeit-Image mit Nicht-root-Benutzer, nur Produktionsabhängigkeiten (`--prod --frozen-lockfile`), `HEALTHCHECK` und Release-Smoke-Test.
 - **Netzwerk-Timeouts**: Alle externen Anfragen (QQ / LLM / Zeichnung / GitHub / Anhang-Download) haben Timeouts, um hängende Verbindungen und Speicherlecks zu vermeiden.
-- **Protokoll-Maskierung**: Der Pino-Logger maskiert `clientSecret` / `apiKey` / `password` und ähnliche Felder; Ausführungsprotokolle enthalten Anfrage-Metadaten, Dauern und Fehlerursachen und können zur Fehlersuche Gesprächsausschnitte enthalten.
+- **Protokoll-Maskierung**: Pino maskiert `clientSecret` / `apiKey` / `password`; Ausführungsprotokolle behalten nur Metadaten, Dauern und Fehlerursachen, keine Chat-Inhalte.
 
 ## Sicherungen
 

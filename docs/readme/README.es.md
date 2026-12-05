@@ -1,6 +1,8 @@
 # PersonaBot
 
-[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md)
+[![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+
+[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Informe de seguridad (chino)](../REPORT-2026-12-05-security-audit.md)
 
 Sistema ligero de gestión de bots de QQ con juego de rol. Cada bot de QQ se vincula a una persona y siempre conversa con esa identidad. Los prompts, los plugins de habilidades, el conjunto de comandos y la configuración de dibujo se gestionan desde el panel de administración. El sistema de memoria usa resumen por capas con conciencia temporal y permite ejecutar varios bots de forma independiente.
 
@@ -9,7 +11,16 @@ La versión actual también incluye:
 - **Gestión de modelos por proveedor**: configura nombre / Base URL / clave en cada tarjeta de proveedor, descubre los modelos disponibles con un clic, analiza capacidades multimodales y usa iconos de marca reales;
 - **Comprensión de imágenes y archivos**: acepta imágenes y archivos adjuntos de QQ; si el modelo principal no puede leer imágenes, un modelo auxiliar de visión las transcribe y se reintenta la petición;
 - **Registro completo**: los registros de mensajes guardan "qué se dijo" y los registros de ejecución guardan "qué ocurrió, cuánto tardó y por qué falló", con filtros, paginación y exportación a JSON / Markdown;
-- **Memoria por capas y gobierno de conversaciones**: resúmenes rodantes + ventana deslizante + memoria central + inyección incremental, junto con migración por expiración de sesión y una barrera de estado.
+- **Memoria por capas y gobierno de conversaciones**: resúmenes rodantes + ventana deslizante + memoria central + inyección incremental, junto con migración por expiración de sesión y una barrera de estado;
+- **Asistente de configuración inicial**: tras iniciar sesión, una instancia no inicializada se guía por la línea base de seguridad, la configuración del proveedor, la activación de modelos y la primera persona; las actualizaciones con modelos ya activos no se fuerzan al asistente.
+
+## Actualizaciones recientes (2026-12)
+
+- Se completaron **26 correcciones de seguridad** de la auditoría completa: path traversal, ejecución de comandos del agente, inyección de skills, cadena de suministro del actualizador, fuga de logs/sesiones, SSRF, reutilización de credenciales de Base URL y base de contenedores.
+- Las sesiones del panel usan ahora **solo cookie httpOnly**; el cierre de sesión revoca el token por `jti` y se aplica CSP.
+- La simulación se ejecuta por defecto en modo **dry-run**: no escribe conversaciones, estadísticas ni memorias, y puede cancelarse en cualquier momento.
+- Se añadió el asistente de configuración inicial, se actualizaron los documentos multilingües y se corrigió el conflicto de versión de `pnpm/action-setup` en GitHub Actions.
+- Detalles: [Informe de auditoría y actualizaciones (chino)](../REPORT-2026-12-05-security-audit.md).
 
 ## Stack técnico
 
@@ -200,12 +211,19 @@ node packages/server/dist/scripts/hash-password.js "tu-contraseña"
 ```
 
 - **Cifrado de campos sensibles**: el ClientSecret de QQ, las claves de LLM, las claves de dibujo y los tokens de GitHub se guardan con AES-256-GCM; la API solo indica si están configurados y nunca devuelve el texto plano.
-- **Autenticación**: todos los endpoints excepto el inicio de sesión y el chequeo de salud requieren sesión, mediante `Authorization: Bearer` (API) o cookie httpOnly (recarga del navegador); las cookies usan `Secure` en producción.
-- **Límite de intentos de inicio de sesión**: máximo 10 intentos por IP en 15 minutos.
+- **Autenticación**: todos los endpoints excepto inicio de sesión y health check requieren sesión. El panel usa solo cookie httpOnly y no guarda JWT en el navegador; los clientes API pueden seguir usando `Authorization: Bearer`. Las cookies usan `Secure` en producción y el cierre de sesión revoca el token por `jti`.
+- **Límite de intentos**: máximo 10 intentos por IP y por cuenta en 15 minutos; los inicios correctos y fallidos se registran en auditoría.
 - **CORS desactivado por defecto**: el despliegue en el mismo origen no necesita CORS; para acceso cruzado, indica los orígenes permitidos en `CORS_ORIGINS`, de modo que las credenciales nunca se reflejen a orígenes arbitrarios.
-- **Bloqueo de comandos del agente de servidor**: una lista negra integrada de comandos catastróficos (formateo, escritura directa en dispositivos de bloque, apagado, borrado recursivo de la raíz, vaciado de cortafuegos y similares) se rechaza incluso con el agente activado.
+- **Agente de servidor cerrado por defecto**: una lista permitida vacía (`AGENT_SHELL_ALLOWED_USERS`) significa cerrado; solo se reconoce el prefijo configurado por el administrador y las llamadas de herramientas se autorizan de nuevo antes de ejecutarse.
+- **Bloqueo de comandos del agente**: también se rechazan descarga-y-ejecución, lectura de credenciales/cuentas del sistema y comandos similares.
+- **Aislamiento de rutas de memoria**: `personaId` / `userId` rechazan `..`, separadores y caracteres de control; la ruta final debe quedar bajo `data/memory` y solo se pueden escribir `MEMORY.md` / `USER.md` / `persona-state.md`.
+- **Base URL y credenciales**: se validan las URL de ajustes, modelos, proveedores, dibujo y búsqueda; se rechazan non-http(s), credenciales incrustadas y direcciones privadas/loopback; no se reutiliza una clave guardada tras cambiar el host del API Base.
+- **Auditoría de operaciones sensibles**: inicio/cierre de sesión, cambios de bot/persona, borrado/reset de conversaciones, emisión/borrado de API keys, ajustes, modelos/proveedores y proveedores de búsqueda se escriben en `system_logs` (`category=audit`).
+- **Sin cuerpos de chat en logs**: las peticiones al modelo solo registran rol/longitud/uso; los System Prompts y conversaciones completas ya no se escriben en logs, y los detalles antiguos se redactan al leer/exportar.
+- **Simulación aislada**: el simulador del panel usa dry-run por defecto y no escribe conversaciones, logs de mensajes, estadísticas ni memorias; cerrar el modal aborta el stream.
+- **Base de contenedores**: imagen de ejecución con usuario no root, solo dependencias de producción (`--prod --frozen-lockfile`), `HEALTHCHECK` y prueba de humo en release.
 - **Tiempos de espera de red**: todas las peticiones externas (QQ / LLM / dibujo / GitHub / descarga de adjuntos) tienen tiempo de espera para evitar conexiones colgadas y fugas de memoria.
-- **Redacción de registros**: el logger Pino redacta `clientSecret` / `apiKey` / `password` y campos similares; los registros de ejecución guardan metadatos de la petición, duraciones y causas de error, y pueden incluir fragmentos de la conversación para facilitar el diagnóstico.
+- **Redacción de logs**: Pino redacta `clientSecret` / `apiKey` / `password`; los logs de ejecución conservan solo metadatos, duraciones y causas de error, nunca cuerpos de chat.
 
 ## Copias de seguridad
 

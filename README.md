@@ -1,6 +1,8 @@
 # PersonaBot
 
-[简体中文](README.md) | [English](docs/readme/README.en.md) | [繁體中文](docs/readme/README.zh-TW.md) | [日本語](docs/readme/README.ja.md) | [한국어](docs/readme/README.ko.md) | [Español](docs/readme/README.es.md) | [Français](docs/readme/README.fr.md) | [Deutsch](docs/readme/README.de.md) | [Português (Brasil)](docs/readme/README.pt-BR.md)
+[![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+
+[简体中文](README.md) | [English](docs/readme/README.en.md) | [繁體中文](docs/readme/README.zh-TW.md) | [日本語](docs/readme/README.ja.md) | [한국어](docs/readme/README.ko.md) | [Español](docs/readme/README.es.md) | [Français](docs/readme/README.fr.md) | [Deutsch](docs/readme/README.de.md) | [Português (Brasil)](docs/readme/README.pt-BR.md) | [安全修复报告](docs/REPORT-2026-12-05-security-audit.md)
 
 轻量级角色扮演 QQ Bot 管理系统。每个 QQ Bot 绑定一个角色人格（Persona），每次对话都以该角色的身份运行；人格提示词、技能插件、命令池、绘画配置全部可在管理后台配置；记忆系统采用分层总结 + 时间感知架构；支持多 Bot 独立运行。
 
@@ -9,7 +11,16 @@
 - **提供商级模型管理**：按提供商卡片统一配置名称 / Base URL / 密钥，一键检测拉取可用模型，支持多模态能力扫描与真实品牌图标；
 - **图片与文件理解**：支持 QQ 图片、附件输入，主模型不支持读图时自动改由视觉副模型转述后重试；
 - **完整日志体系**：消息日志记录「说了什么」，运行日志记录「做了什么、耗时、为何失败」，支持筛选、分页与 JSON / Markdown 导出；
-- **分层记忆与会话治理**：滚动摘要 + 滑动窗口 + 核心记忆 + 增量注入，配合会话超时迁移与状态护栏。
+- **分层记忆与会话治理**：滚动摘要 + 滑动窗口 + 核心记忆 + 增量注入，配合会话超时迁移与状态护栏；
+- **首次安装引导**：登录后自动检查安全基线、接入模型、启用模型并创建首个角色，老库升级不会被强制打断。
+
+## 近期更新（2026-12）
+
+- 完成全量安全审计 **26 项修复**：路径穿越、Agent 命令执行、Skill 注入、更新器供应链、日志 / 会话泄露、SSRF、Base URL 凭据复用、容器基线等。
+- 管理后台会话改为 **httpOnly cookie 单通道**，退出按 `jti` 立即吊销，并下发 CSP。
+- 模拟对话改为 **dryRun**：不写会话、统计与记忆，且支持随时中止。
+- 新增首次安装引导与多语言文档，修复 GitHub Actions 中 `pnpm/action-setup` 版本冲突。
+- 完整说明见 [安全审计修复与近期更新报告](docs/REPORT-2026-12-05-security-audit.md)。
 
 ## 技术栈
 
@@ -221,18 +232,20 @@ node packages/server/dist/scripts/hash-password.js "你的密码"
 ```
 
 - **敏感字段加密**：QQ ClientSecret、LLM API Key、绘画 Key、GitHub Token 均以 AES-256-GCM 加密落库；接口只返回是否已配置，永不回传明文。
-- **鉴权**：除登录与健康检查外所有接口都需登录态，同时支持 `Authorization: Bearer`（API）与 httpOnly cookie（浏览器刷新），cookie 在生产环境带 `Secure`。
-- **登录限流**：同一 IP 15 分钟内最多 10 次登录尝试。
+- **鉴权**：除登录与健康检查外所有接口都需登录态。管理后台只使用 httpOnly cookie，浏览器不再保存 JWT；API 客户端仍可使用 `Authorization: Bearer`。cookie 在生产环境带 `Secure`，登出按 `jti` 立即吊销。
+- **登录限流**：同一 IP 与同一账号均限制 15 分钟内最多 10 次尝试，登录成功 / 失败都会写入审计日志。
 - **CORS 默认关闭**：同源部署无需 CORS；如需跨域，通过 `CORS_ORIGINS` 显式白名单，不允许任意来源携带凭据。
 - **服务器 Agent 默认拒绝**：命令白名单（`AGENT_SHELL_ALLOWED_USERS` /「系统设置 → 文件与服务器 Agent」）为空时**不开放**——任何 QQ 用户都无法触发命令前缀，模型也不会拿到 `run_shell` 工具；只有显式列入白名单的用户才放行。命令前缀只认管理员配置的那一个（`/shell`、`!sh`、`!shell` 这些硬编码触发器已移除，前缀留空即关闭入口），且"前缀命令"与"模型工具调用"共用同一道授权闸门，工具执行前还会再校验一次。
 - **服务器 Agent 命令拦截**：内置灾难性与数据窃取类命令黑名单（格式化、块设备写入、关机、递归删根、清空防火墙、下载即执行、读取凭据/系统账号文件等），即便通过白名单授权也会拒绝执行。
 - **记忆文件路径隔离**：`personaId` / `userId` 作为目录名使用前会拒绝 `..`、路径分隔符与控制字符，并断言最终路径仍在 `data/memory` 之下；记忆文件只允许 `MEMORY.md` / `USER.md` / `persona-state.md` 三个名字，GET 请求不再触发建目录/落盘。
 - **仅 cookie 会话**：管理后台不再把 JWT 写入 `localStorage`，只使用 `httpOnly` + `SameSite=Lax` cookie；登出时按 `jti` 立即吊销，并下发 CSP（`default-src 'self'`）。
-- **敏感操作审计**：登录、登出、Bot/角色增删改、会话删除/重置、API Key 签发/删除、设置修改均写入 `system_logs`（`category=audit`）。
-- **日志默认不存正文**：模型请求只记录角色/长度/用量，不再把 System Prompt 与全部聊天原文写入运行日志。
-- **容器基线**：运行镜像使用非 root 用户、仅安装生产依赖（`--prod --frozen-lockfile`），并提供 `HEALTHCHECK`。
+- **敏感操作审计**：登录、登出、Bot / 角色增删改、会话删除 / 重置、API Key 签发 / 删除、设置修改、模型与提供商、搜索提供商变更均写入 `system_logs`（`category=audit`）。
+- **日志默认不存正文**：模型请求只记录角色 / 长度 / 用量，不再把 System Prompt 与全部聊天原文写入运行日志；历史日志在读取和导出时也会做一次脱敏。
+- **Base URL 与密钥**：设置、模型、提供商、绘画与搜索地址统一校验，拒绝非 http(s)、内嵌凭据和私网 / 环回地址；更换 API Base 主机时不会复用旧 Key。
+- **模拟对话隔离**：管理后台模拟默认 dryRun，不写会话、消息日志、统计和记忆；关闭弹窗会中止正在生成的流。
+- **容器基线**：运行镜像使用非 root 用户、仅安装生产依赖（`--prod --frozen-lockfile`），并提供 `HEALTHCHECK` 与发布前冒烟测试。
 - **网络超时**：所有外部请求（QQ / LLM / 绘画 / GitHub / 附件下载）均设超时，避免连接挂起与内存泄漏。
-- **日志脱敏**：Pino 日志对 `clientSecret` / `apiKey` / `password` 等字段做 redact；运行日志记录请求元信息、耗时与错误原因，为便于排障可能包含对话内容片段。
+- **日志脱敏**：Pino 日志对 `clientSecret` / `apiKey` / `password` 等字段做 redact；运行日志只保留请求元信息、耗时与错误原因，不记录聊天正文。
 
 ## 数据备份
 

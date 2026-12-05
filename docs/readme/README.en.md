@@ -1,6 +1,8 @@
 # PersonaBot
 
-[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md)
+[![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+
+[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Security report (Chinese)](../REPORT-2026-12-05-security-audit.md)
 
 A lightweight role-play QQ bot management system. Each QQ bot is bound to a persona and always speaks in that persona's voice. Prompts, skill plugins, command pools and painting settings are all configurable from the admin console. The memory system uses layered summarization with time awareness, and multiple bots can run independently.
 
@@ -9,7 +11,16 @@ The current version also provides:
 - **Provider-level model management**: configure name / Base URL / key per provider card, discover available models in one click, scan multimodal capabilities and use real brand icons;
 - **Image and file understanding**: accepts QQ images and attachments; when the primary model cannot read images, a vision side model transcribes them and the request is retried;
 - **Complete logging**: message logs record "what was said", run logs record "what happened, how long it took, why it failed", with filtering, paging and JSON / Markdown export;
-- **Layered memory and conversation governance**: rolling summaries + sliding window + core memory + incremental injection, together with session-timeout migration and a state guardrail.
+- **Layered memory and conversation governance**: rolling summaries + sliding window + core memory + incremental injection, together with session-timeout migration and a state guardrail;
+- **First-run setup wizard**: after login, an uninitialized instance is guided through the security baseline, provider setup, model enabling and the first persona; upgrades that already have models are not forced into the wizard.
+
+## Recent updates (2026-12)
+
+- Completed **26 security fixes** from the full audit: path traversal, agent command execution, skill injection, updater supply chain, log/session leakage, SSRF, Base URL credential reuse and container baseline.
+- Admin sessions now use an **httpOnly cookie only**; logout revokes the token by `jti` and CSP is enabled.
+- Simulation runs in **dry-run** mode by default: it writes no conversations, stats or memories, and can be aborted at any time.
+- Added the first-run setup wizard, refreshed multilingual docs and fixed the GitHub Actions `pnpm/action-setup` version conflict.
+- Full details: [Security audit and update report (Chinese)](../REPORT-2026-12-05-security-audit.md).
 
 ## Tech stack
 
@@ -200,12 +211,19 @@ node packages/server/dist/scripts/hash-password.js "your-password"
 ```
 
 - **Sensitive field encryption**: QQ ClientSecret, LLM API keys, painting keys and GitHub tokens are stored with AES-256-GCM; APIs only report whether a value is configured and never return plaintext.
-- **Authentication**: every endpoint except login and health check requires a session, via either `Authorization: Bearer` (API) or an httpOnly cookie (browser refresh); cookies use `Secure` in production.
-- **Login rate limiting**: at most 10 login attempts per IP within 15 minutes.
+- **Authentication**: every endpoint except login and health check requires a session. The admin UI uses an httpOnly cookie only and never stores JWTs in the browser; API clients may still use `Authorization: Bearer`. Cookies use `Secure` in production, and logout revokes the token by `jti`.
+- **Login rate limiting**: at most 10 attempts per IP and per account within 15 minutes; successful and failed logins are written to the audit log.
 - **CORS disabled by default**: same-origin deployment needs no CORS; for cross-origin access, list allowed origins explicitly in `CORS_ORIGINS` so credentials are never reflected to arbitrary origins.
-- **Server agent command blocking**: a built-in blacklist of catastrophic commands (formatting, raw block-device writes, shutdown, recursive root deletion, firewall flushing and similar) is rejected even when the agent is enabled.
+- **Server agent default deny**: an empty allowlist (`AGENT_SHELL_ALLOWED_USERS`) means the agent is closed; only the single prefix configured by the administrator is recognized, and tool calls are authorized again before execution.
+- **Server agent command blocking**: the built-in blacklist also rejects download-and-execute, credential/system account file reads and other data-theft commands, even when the agent is enabled.
+- **Memory path isolation**: `personaId` / `userId` reject `..`, path separators and control characters; the final path must stay under `data/memory`, and only `MEMORY.md` / `USER.md` / `persona-state.md` may be written.
+- **Base URL and credentials**: settings, model, provider, painting and search URLs are validated; non-http(s), embedded credentials and private/loopback addresses are rejected, and a stored key is never reused after the API base host changes.
+- **Sensitive operation audit**: login, logout, bot/persona changes, conversation deletion/reset, API key issuance/deletion, settings, models/providers and search providers are written to `system_logs` (`category=audit`).
+- **No chat bodies in logs**: model requests record role/length/usage only; System Prompts and full conversations are no longer written to run logs, and legacy log details are redacted on read/export.
+- **Simulation isolation**: the admin simulator defaults to dry-run, writing no conversations, message logs, stats or memories; closing the modal aborts the stream.
+- **Container baseline**: the runtime image uses a non-root user, installs production dependencies only (`--prod --frozen-lockfile`) and provides a `HEALTHCHECK` plus a release smoke test.
 - **Network timeouts**: all external requests (QQ / LLM / painting / GitHub / attachment download) have timeouts to prevent hanging connections and memory leaks.
-- **Log redaction**: the Pino logger redacts `clientSecret` / `apiKey` / `password` and similar fields; run logs record request metadata, durations and error causes, and may include conversation snippets to aid troubleshooting.
+- **Log redaction**: the Pino logger redacts `clientSecret` / `apiKey` / `password`; run logs keep request metadata, durations and error causes, never chat bodies.
 
 ## Backups
 

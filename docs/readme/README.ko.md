@@ -1,6 +1,8 @@
 # PersonaBot
 
-[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md)
+[![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+
+[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [보안 보고서(중국어)](../REPORT-2026-12-05-security-audit.md)
 
 가벼운 롤플레이 QQ 봇 관리 시스템입니다. 각 QQ 봇은 하나의 페르소나에 연결되어 모든 대화를 해당 페르소나로 진행합니다. 프롬프트, 스킬 플러그인, 명령 풀, 그림 설정은 모두 관리 콘솔에서 구성할 수 있습니다. 기억 시스템은 계층 요약과 시간 인지 아키텍처를 사용하며, 여러 봇을 독립적으로 운영할 수 있습니다.
 
@@ -10,6 +12,15 @@
 - **이미지 및 파일 이해**: QQ 이미지와 첨부 파일을 입력받으며, 기본 모델이 이미지를 읽지 못하면 비전 보조 모델이 텍스트로 설명한 뒤 같은 요청을 재시도합니다.
 - **완전한 로그 체계**: 메시지 로그는 "무엇을 말했는지", 실행 로그는 "무엇을 했는지, 얼마나 걸렸는지, 왜 실패했는지"를 기록하며 필터링, 페이지 이동, JSON / Markdown 내보내기를 지원합니다.
 - **계층 기억과 대화 관리**: 롤링 요약 + 슬라이딩 윈도 + 핵심 기억 + 증분 주입에 세션 타임아웃 마이그레이션과 상태 가드레일을 결합했습니다.
+- **최초 실행 설정 마법사**: 로그인 후 아직 초기화되지 않은 인스턴스는 보안 기준, 공급자 설정, 모델 활성화, 첫 페르소나 생성 단계로 안내됩니다. 이미 활성화된 모델이 있는 업그레이드 인스턴스는 강제로 진입하지 않습니다.
+
+## 최근 업데이트(2026-12)
+
+- 전체 감사의 **26개 보안 수정** 완료: 경로 탐색, Agent 명령 실행, Skill 주입, 업데이터 공급망, 로그/세션 유출, SSRF, Base URL 자격 증명 재사용, 컨테이너 기준 등.
+- 관리자 세션을 **httpOnly cookie 단일 채널**로 변경. 로그아웃 시 `jti`로 즉시 폐기하고 CSP를 적용합니다.
+- 시뮬레이션은 기본 **dry-run**으로 동작하여 대화, 통계, 기억을 기록하지 않으며 언제든 중단할 수 있습니다.
+- 최초 실행 설정 마법사와 다국어 문서를 추가하고 GitHub Actions의 `pnpm/action-setup` 버전 충돌을 수정했습니다.
+- 자세한 내용: [보안 감사 및 업데이트 보고서(중국어)](../REPORT-2026-12-05-security-audit.md).
 
 ## 기술 스택
 
@@ -200,12 +211,19 @@ node packages/server/dist/scripts/hash-password.js "your-password"
 ```
 
 - **민감 필드 암호화**: QQ ClientSecret, LLM API 키, 그림 키, GitHub 토큰은 AES-256-GCM으로 저장합니다. API는 설정 여부만 반환하고 평문을 절대 반환하지 않습니다.
-- **인증**: 로그인과 헬스 체크를 제외한 모든 엔드포인트에 세션이 필요합니다. `Authorization: Bearer`(API)와 httpOnly cookie(브라우저 새로고침)를 모두 지원하며, 쿠키는 프로덕션에서 `Secure`를 사용합니다.
-- **로그인 속도 제한**: 동일 IP에서 15분 내 최대 10회 시도입니다.
+- **인증**: 로그인과 헬스 체크를 제외한 모든 엔드포인트에 세션이 필요합니다. 관리 화면은 httpOnly cookie만 사용하며 브라우저에 JWT를 저장하지 않습니다. API 클라이언트는 `Authorization: Bearer`를 사용할 수 있습니다. 쿠키는 프로덕션에서 `Secure`를 사용하고 로그아웃 시 `jti`로 즉시 폐기합니다.
+- **로그인 속도 제한**: 동일 IP와 동일 계정 모두 15분 내 최대 10회 시도하며, 성공/실패를 감사 로그에 기록합니다.
 - **CORS 기본 비활성**: 동일 출처 배포에는 CORS가 필요 없습니다. 교차 출처가 필요하면 `CORS_ORIGINS`에 허용 출처를 명시하며, 임의 출처에 자격 증명을 반사하지 않습니다.
-- **서버 Agent 명령 차단**: 파괴적인 명령(포맷, 블록 장치 직접 쓰기, 종료, 루트 재귀 삭제, 방화벽 초기화 등)은 내장 블랙리스트로 Agent가 켜져 있어도 거부합니다.
+- **서버 Agent 기본 거부**: 허용 목록(`AGENT_SHELL_ALLOWED_USERS`)이 비어 있으면 Agent는 닫혀 있습니다. 관리자가 설정한 하나의 접두사만 인식하며 도구 실행 전에 다시 권한을 확인합니다.
+- **서버 Agent 명령 차단**: 다운로드 후 즉시 실행, 자격 증명/시스템 계정 파일 읽기 등도 내장 블랙리스트로 거부합니다.
+- **기억 파일 경로 격리**: `personaId`/`userId`는 `..`, 경로 구분자, 제어 문자를 거부하고 최종 경로가 `data/memory` 아래인지 검증합니다. 쓰기 가능한 파일은 `MEMORY.md`/`USER.md`/`persona-state.md`뿐입니다.
+- **Base URL과 자격 증명**: 설정, 모델, 공급자, 그림, 검색 URL을 검증하여 비 http(s), 내장 자격 증명, 사설/루프백 주소를 거부합니다. API Base 호스트 변경 시 저장된 키를 재사용하지 않습니다.
+- **민감 작업 감사**: 로그인/로그아웃, Bot/페르소나 변경, 대화 삭제/초기화, API 키 발급/삭제, 설정, 모델/공급자, 검색 공급자를 `system_logs`(`category=audit`)에 기록합니다.
+- **로그에 본문 미저장**: 모델 요청은 역할/길이/사용량만 기록하고 System Prompt와 전체 대화는 실행 로그에 쓰지 않습니다. 기존 로그 세부 정보도 읽기/내보내기 시 마스킹합니다.
+- **시뮬레이션 격리**: 관리 화면 시뮬레이션은 기본 dry-run으로 대화, 메시지 로그, 통계, 기억을 쓰지 않으며 모달을 닫으면 스트림을 중단합니다.
+- **컨테이너 기준**: 런타임 이미지는 비 root 사용자, 프로덕션 의존성만(`--prod --frozen-lockfile`), `HEALTHCHECK`와 릴리스 스모크 테스트를 제공합니다.
 - **네트워크 타임아웃**: 모든 외부 요청(QQ / LLM / 그림 / GitHub / 첨부 다운로드)에 타임아웃을 두어 연결 정지와 메모리 누수를 방지합니다.
-- **로그 마스킹**: Pino 로거는 `clientSecret` / `apiKey` / `password` 등을 redact합니다. 실행 로그는 요청 메타데이터, 소요 시간, 오류 원인을 기록하며 문제 해결을 위해 대화 내용 일부를 포함할 수 있습니다.
+- **로그 마스킹**: Pino 로거는 `clientSecret`/`apiKey`/`password`를 redact하고 실행 로그는 메타데이터, 소요 시간, 오류 원인만 유지하며 대화 본문은 기록하지 않습니다.
 
 ## 백업
 

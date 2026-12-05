@@ -1,6 +1,8 @@
 # PersonaBot
 
-[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md)
+[![CI](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml/badge.svg)](https://github.com/Azapp888/PersonaBot/actions/workflows/ci.yml)
+
+[简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Rapport de sécurité (chinois)](../REPORT-2026-12-05-security-audit.md)
 
 Système léger de gestion de bots QQ de jeu de rôle. Chaque bot QQ est lié à une persona et s'exprime toujours avec cette identité. Les prompts, les plugins de compétences, le jeu de commandes et la configuration de dessin se règlent depuis l'interface d'administration. Le système de mémoire utilise une synthèse par couches avec conscience temporelle, et plusieurs bots peuvent fonctionner indépendamment.
 
@@ -9,7 +11,16 @@ Cette version apporte également :
 - **Gestion des modèles par fournisseur** : configurer nom / Base URL / clé sur chaque carte de fournisseur, découvrir les modèles disponibles en un clic, analyser les capacités multimodales et utiliser de véritables icônes de marque ;
 - **Compréhension des images et des fichiers** : accepte les images et pièces jointes QQ ; si le modèle principal ne lit pas les images, un modèle secondaire de vision les transcrit et la requête est relancée ;
 - **Journalisation complète** : les journaux de messages retiennent « ce qui a été dit », les journaux d'exécution retiennent « ce qui a été fait, combien de temps cela a pris et pourquoi cela a échoué », avec filtres, pagination et export JSON / Markdown ;
-- **Mémoire par couches et gouvernance des conversations** : synthèses glissantes + fenêtre glissante + mémoire centrale + injection incrémentale, avec migration à l'expiration de session et garde-fou d'état.
+- **Mémoire par couches et gouvernance des conversations** : synthèses glissantes + fenêtre glissante + mémoire centrale + injection incrémentale, avec migration à l'expiration de session et garde-fou d'état ;
+- **Assistant de configuration initiale** : après connexion, une instance non initialisée est guidée par la base de sécurité, la configuration du fournisseur, l'activation des modèles et la première persona ; les mises à niveau avec des modèles déjà actifs ne sont pas forcées dans l'assistant.
+
+## Mises à jour récentes (2026-12)
+
+- **26 correctifs de sécurité** issus de l'audit complet terminés : traversée de chemins, exécution de commandes de l'agent, injection de skills, chaîne d'approvisionnement du programme de mise à jour, fuite de journaux/sessions, SSRF, réutilisation des identifiants de Base URL et base des conteneurs.
+- Les sessions d'administration utilisent désormais **uniquement un cookie httpOnly** ; la déconnexion révoque le jeton via `jti` et une CSP est appliquée.
+- La simulation s'exécute par défaut en **dry-run** : elle n'écrit ni conversations, ni statistiques, ni mémoires, et peut être interrompue à tout moment.
+- Ajout de l'assistant de configuration initiale, mise à jour de la documentation multilingue et correction du conflit de version de `pnpm/action-setup` dans GitHub Actions.
+- Détails : [Rapport d'audit et de mises à jour (chinois)](../REPORT-2026-12-05-security-audit.md).
 
 ## Pile technique
 
@@ -200,12 +211,19 @@ node packages/server/dist/scripts/hash-password.js "votre-mot-de-passe"
 ```
 
 - **Chiffrement des champs sensibles** : le ClientSecret QQ, les clés LLM, les clés de dessin et les tokens GitHub sont stockés en AES-256-GCM ; l'API indique seulement s'ils sont configurés et ne renvoie jamais le texte clair.
-- **Authentification** : tous les endpoints sauf la connexion et le contrôle de santé exigent une session, via `Authorization: Bearer` (API) ou un cookie httpOnly (rechargement du navigateur) ; les cookies utilisent `Secure` en production.
-- **Limitation des connexions** : au maximum 10 tentatives par IP sur 15 minutes.
+- **Authentification** : tous les endpoints sauf la connexion et le contrôle de santé exigent une session. L'interface d'administration utilise uniquement un cookie httpOnly et ne stocke pas de JWT dans le navigateur ; les clients API peuvent toujours utiliser `Authorization: Bearer`. Les cookies utilisent `Secure` en production et la déconnexion révoque le jeton via `jti`.
+- **Limitation des connexions** : au maximum 10 tentatives par IP et par compte sur 15 minutes ; les connexions réussies et échouées sont auditées.
 - **CORS désactivé par défaut** : un déploiement same-origin n'a pas besoin de CORS ; pour du cross-origin, indiquez les origines autorisées dans `CORS_ORIGINS`, afin que les identifiants ne soient jamais réfléchis vers des origines arbitraires.
-- **Blocage des commandes de l'agent serveur** : une liste noire intégrée de commandes catastrophiques (formatage, écriture directe sur périphérique bloc, arrêt, suppression récursive de la racine, vidage du pare-feu, etc.) est refusée même lorsque l'agent est activé.
+- **Agent serveur fermé par défaut** : une liste d'autorisation vide (`AGENT_SHELL_ALLOWED_USERS`) signifie fermé ; seul le préfixe configuré par l'administrateur est reconnu, et les appels d'outils sont réautorisés avant exécution.
+- **Blocage des commandes de l'agent serveur** : le téléchargement-puis-exécution, la lecture de fichiers d'identifiants/comptes système, etc. sont également refusés.
+- **Isolation des chemins de mémoire** : `personaId` / `userId` refusent `..`, les séparateurs de chemin et les caractères de contrôle ; le chemin final doit rester sous `data/memory`, et seuls `MEMORY.md` / `USER.md` / `persona-state.md` peuvent être écrits.
+- **Base URL et identifiants** : les URL des réglages, modèles, fournisseurs, dessin et recherche sont validées ; les schémas non http(s), les identifiants intégrés et les adresses privées/loopback sont refusés ; une clé stockée n'est jamais réutilisée après un changement d'hôte de l'API Base.
+- **Audit des opérations sensibles** : connexion/déconnexion, modifications de bot/persona, suppression/réinitialisation de conversations, émission/suppression de clés API, réglages, modèles/fournisseurs et fournisseurs de recherche sont écrits dans `system_logs` (`category=audit`).
+- **Pas de corps de conversation dans les journaux** : les requêtes au modèle n'enregistrent que rôle/longueur/usage ; les System Prompts et conversations complètes ne sont plus écrits dans les journaux, et les anciens détails sont masqués à la lecture/export.
+- **Simulation isolée** : le simulateur d'administration utilise le dry-run par défaut et n'écrit ni conversations, ni logs de messages, ni statistiques, ni mémoires ; fermer la fenêtre interrompt le flux.
+- **Base des conteneurs** : image d'exécution avec utilisateur non root, dépendances de production uniquement (`--prod --frozen-lockfile`), `HEALTHCHECK` et test de fumée en release.
 - **Délais réseau** : toutes les requêtes externes (QQ / LLM / dessin / GitHub / téléchargement de pièces jointes) ont un délai pour éviter les connexions bloquées et les fuites de mémoire.
-- **Masquage des journaux** : le logger Pino masque `clientSecret` / `apiKey` / `password` et champs similaires ; les journaux d'exécution conservent les métadonnées de requête, les durées et les causes d'erreur, et peuvent inclure des extraits de conversation pour faciliter le diagnostic.
+- **Masquage des journaux** : Pino masque `clientSecret` / `apiKey` / `password` ; les journaux d'exécution ne conservent que métadonnées, durées et causes d'erreur, jamais les corps de conversation.
 
 ## Sauvegardes
 

@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,14 +12,14 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      # 版本由 package.json 的 packageManager 字段决定，不要重复指定 version。
       - uses: pnpm/action-setup@v4
-        with:
-          version: 9
 
       - uses: actions/setup-node@v4
         with:
@@ -26,7 +27,7 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile=false
+        run: pnpm install --frozen-lockfile
 
       - name: Typecheck
         run: pnpm -r typecheck
@@ -41,6 +42,7 @@ jobs:
         run: |
           mkdir -p dist-release
           cp package.json pnpm-workspace.yaml pnpm-lock.yaml README.md Dockerfile docker-compose.yml dist-release/
+          cp -r docs/readme dist-release/docs-readme
           cp -r packages/server/dist dist-release/server-dist
           cp -r packages/admin/dist dist-release/admin-dist
           tar -czf personabot-${GITHUB_REF_NAME}-linux-amd64.tar.gz -C dist-release .
@@ -56,20 +58,29 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build multi-arch image (load for amd64 verification)
+      - name: Build image (amd64 verification)
         uses: docker/build-push-action@v6
         with:
           context: .
           push: false
           load: true
           platforms: linux/amd64
-          tags: personabot:${{ github.ref_name }}
+          tags: personabot:${{ steps.version.outputs.value }}
           build-args: |
             GIT_COMMIT=${{ github.sha }}
 
@@ -77,12 +88,16 @@ jobs:
         run: |
           docker run -d --name smoke -p 3000:3000 \
             -e NODE_ENV=production -e HOST=0.0.0.0 \
-            personabot:${{ github.ref_name }}
+            personabot:${{ steps.version.outputs.value }}
+          ok=0
           for i in $(seq 1 30); do
             if curl -sf http://localhost:3000/api/health >/dev/null 2>&1; then
-              echo "container healthy"; break
+              echo "container healthy"
+              ok=1
+              break
             fi
             sleep 2
           done
           docker logs smoke || true
           docker rm -f smoke
+          test "$ok" = "1"
