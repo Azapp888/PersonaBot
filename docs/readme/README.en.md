@@ -17,6 +17,7 @@ The current version also provides:
 
 ## Downloads and releases
 
+- **AtomGit（中国镜像 / China mirror）**：[AtomGit Releases](https://atomgit.com/Azapp_/PersonaBot/releases)（下载更快 / faster in China）
 - **Latest release**: [GitHub Releases](https://github.com/Azapp888/PersonaBot/releases/latest) (all versions: [releases](https://github.com/Azapp888/PersonaBot/releases))
 - **Docker image**: `docker pull ghcr.io/azapp888/personabot:latest` (if the package is private, run `docker login ghcr.io -u Azapp888` first)
 - **Release assets**:
