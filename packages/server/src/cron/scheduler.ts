@@ -3,7 +3,7 @@ import { personaRepo } from "../db/repos/personas";
 import { memoryRepo } from "../db/repos/memories";
 import { conversationRepo } from "../db/repos/conversations";
 import { statsRepo } from "../db/repos/stats";
-import { refreshExpiringTokens } from "../qq/token";
+import { platformManager } from "../platforms/manager";
 import { syncSkillsFromGithub } from "../skills/manager";
 import { settingsService } from "../settings/service";
 import { logger } from "../logger";
@@ -16,7 +16,6 @@ import {
   generateThreeDayMemory,
 } from "../memory/summarizer";
 import { runProactiveCycle, runDailyGreetings, sweepProactiveMemory } from "../proactive/service";
-import { botManager } from "../qq/manager";
 import { appendDailyMemoryToFiles, pruneDailyMemories } from "../memory/service";
 import { generateDailySchedule } from "../memory/schedule";
 
@@ -151,7 +150,7 @@ export function startScheduler(): void {
   // 月记忆：每月 1 日 03:00
   tasks.push(schedule("0 3 1 * *", () => void runMonthlyMemories()));
   // Token 刷新：每天 04:00
-  tasks.push(schedule("0 4 * * *", () => void refreshExpiringTokens()));
+  tasks.push(schedule("0 4 * * *", () => void platformManager.refreshTokens()));
   // 主动消息：每 30 分钟一次
   tasks.push(schedule("*/30 * * * *", () => void runProactiveCycle()));
   // 每日问候：每 15 分钟检查一次，命中用户活跃时段且当天未发时发送
@@ -164,7 +163,7 @@ export function startScheduler(): void {
     }),
   );
   // Bot 网关状态同步：每 5 分钟
-  tasks.push(schedule("*/5 * * * *", () => void botManager.reload()));
+  tasks.push(schedule("*/5 * * * *", () => void platformManager.reload()));
   // Skill 自动更新：可配置
   scheduleSkillUpdate();
 

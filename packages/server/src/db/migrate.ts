@@ -358,6 +358,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_api_keys_persona ON api_keys(persona_id);
 `,
   },
+  {
+    id: "019_bot_platforms",
+    sql: `
+ALTER TABLE bots ADD COLUMN platform TEXT NOT NULL DEFAULT 'qq';
+ALTER TABLE bots ADD COLUMN config TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS platform_targets (
+  bot_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (bot_id, user_id)
+);
+`,
+  },
 ];
 
 export function runMigrations(database?: Database.Database): void {

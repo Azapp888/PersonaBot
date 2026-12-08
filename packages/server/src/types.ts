@@ -1,10 +1,18 @@
 // 全量领域类型定义（后端）
 
+/** 已支持的机器人平台。 */
+export type BotPlatform = "qq" | "telegram" | "discord" | "slack" | "feishu" | "dingtalk";
+
 export interface Bot {
   id: string;
   name: string;
+  /** 机器人平台，决定使用哪个适配器收发消息。 */
+  platform: BotPlatform;
+  /** 平台主标识（QQ AppID / 飞书 AppID / 钉钉 ClientID 等），部分平台可为空。 */
   appId: string;
   clientSecret: string; // 加密存储
+  /** 平台附加凭据（如 Slack App Token、飞书 Encrypt Key），整体加密存储。 */
+  config: Record<string, string>;
   accessToken: string | null;
   tokenExpiresAt: number | null;
   personaId: string | null;
@@ -402,48 +410,82 @@ export interface LLMToolResult extends LLMChatResult {
   toolCalls: ToolCall[];
 }
 
-// QQ 事件
+// 平台无关的归一化消息事件
+
 export interface QQAuthor {
   id: string; // openid / member_openid
   union_openid?: string;
   user_openid?: string;
 }
 
-export interface QQAttachment {
+/** 附件：各平台统一后的图片 / 文件描述。 */
+export interface PlatformAttachment {
   url?: string;
   filename?: string;
   contentType?: string;
   size?: number;
+  /** 下载受保护资源时需要携带的请求头（如飞书 tenant token）。 */
+  headers?: Record<string, string>;
 }
 
 /** 用户消息中的表情包 / emoji 标记（不单独回复，仅作为低权重上下文）。 */
-export interface QQFace {
+export interface PlatformFace {
   /** 表情标识，例如 QQ 表情编号或 emoji 名称 */
   id: string;
   /** 表情文本占位（如 "[表情]"） */
   text: string;
 }
 
-export interface QQMessageEvent {
+export type PlatformEventKind = "c2c" | "group" | "guild" | "direct";
+
+/**
+ * 主动消息 / 主动问候需要的投递地址。
+ * 入站事件会带上适配器解析出的 target，用于后续主动推送。
+ */
+export interface PlatformTarget {
+  kind: PlatformEventKind;
+  /** QQ/飞书/DingTalk 的会话或用户标识 */
+  userId?: string;
+  groupId?: string;
+  guildId?: string;
+  channelId?: string;
+  /** 私聊或群聊的 chat id（Telegram / 飞书 / Slack） */
+  chatId?: string;
+  /** 钉钉临时会话回调地址。 */
+  sessionWebhook?: string;
+}
+
+export interface PlatformEvent {
   id: string;
-  type: "c2c" | "group" | "guild" | "direct";
+  type: PlatformEventKind;
   content: string;
-  authorId: string; // 用户 openid
+  authorId: string;
+  authorName?: string;
   msgId: string;
+  /** QQ 群 openid（保留旧字段名以兼容历史数据）。 */
   groupOpenid?: string;
   guildId?: string;
   channelId?: string;
   timestamp: number;
-  attachments?: QQAttachment[];
+  attachments?: PlatformAttachment[];
   /** 消息中解析出的表情包标记 */
-  faces?: QQFace[];
+  faces?: PlatformFace[];
   /** 消息中的图片地址（来自 attachments 中 contentType 为 image/*） */
   imageUrls?: string[];
+  /** 用于主动消息的投递地址。 */
+  target?: PlatformTarget;
+  /** 事件来源平台。 */
+  platform?: BotPlatform;
   raw?: unknown;
 }
 
+// 兼容旧命名：内部消息管道曾经只处理 QQ 事件。
+export type QQAttachment = PlatformAttachment;
+export type QQFace = PlatformFace;
+export type QQMessageEvent = PlatformEvent;
+
 export interface QQReplyTarget {
-  type: "c2c" | "group" | "guild" | "direct";
+  type: PlatformEventKind;
   userId?: string;
   groupOpenid?: string;
   guildId?: string;

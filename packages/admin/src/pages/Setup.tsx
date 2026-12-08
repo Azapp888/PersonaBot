@@ -15,19 +15,27 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useSetup } from "@/lib/setup";
 import { useToast } from "@/components/ui/toast";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Label, Textarea } from "@/components/ui/primitives";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Label, Select, Textarea } from "@/components/ui/primitives";
 import { ModelIcon } from "@/components/ModelIcon";
 import { cn } from "@/lib/utils";
-import type { DiscoveredModel, SetupPreset } from "@/lib/types";
+import type {
+  BotPlatform,
+  DiscoveredModel,
+  ModelRecord,
+  Persona,
+  PlatformMeta,
+  SetupPreset,
+} from "@/lib/types";
 
-type StepKey = "security" | "provider" | "model" | "persona" | "done";
+type StepKey = "security" | "provider" | "model" | "persona" | "platform" | "done";
 
 const STEPS: { key: StepKey; code: string; label: string; hint: string }[] = [
   { key: "security", code: "01", label: "安全基线", hint: "确认密钥不是默认值" },
   { key: "provider", code: "02", label: "模型提供商", hint: "填密钥并检测模型" },
   { key: "model", code: "03", label: "启用模型", hint: "挑日常对话用的模型" },
   { key: "persona", code: "04", label: "首个角色", hint: "给 Bot 一个人格" },
-  { key: "done", code: "05", label: "完成", hint: "进入后台" },
+  { key: "platform", code: "05", label: "接入平台", hint: "选一家机器人并填凭据" },
+  { key: "done", code: "06", label: "完成", hint: "进入后台" },
 ];
 
 /** 检测到大量模型时，默认预选几个常见的对话模型，避免让用户从零开始勾选。 */
@@ -113,6 +121,16 @@ export function SetupPage() {
   const [personaPrompt, setPersonaPrompt] = useState("");
   const [savingPersona, setSavingPersona] = useState(false);
 
+  const [platforms, setPlatforms] = useState<PlatformMeta[]>([]);
+  const [platformId, setPlatformId] = useState<BotPlatform>("qq");
+  const [platformFields, setPlatformFields] = useState<Record<string, string>>({});
+  const [botName, setBotName] = useState("");
+  const [botPersonaId, setBotPersonaId] = useState("");
+  const [botModelId, setBotModelId] = useState("");
+  const [availablePersonas, setAvailablePersonas] = useState<Persona[]>([]);
+  const [availableModels, setAvailableModels] = useState<ModelRecord[]>([]);
+  const [savingBot, setSavingBot] = useState(false);
+
   const [finishing, setFinishing] = useState(false);
 
   useEffect(() => {
@@ -130,6 +148,33 @@ export function SetupPage() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await api.botPlatforms();
+        setPlatforms(res.items);
+        if (res.items[0]) setPlatformId(res.items[0].id);
+      } catch {
+        // 平台列表拉取失败时仍可用 QQ 默认值继续
+      }
+    })();
+  }, []);
+
+  // 进入「接入平台」步骤时加载角色 / 模型，供绑定选择。
+  useEffect(() => {
+    if (index !== 4) return;
+    void (async () => {
+      try {
+        const [ps, ms] = await Promise.all([api.personas(), api.models()]);
+        setAvailablePersonas(ps);
+        setAvailableModels(ms);
+        setBotPersonaId((cur) => cur || ps[0]?.id || "");
+      } catch {
+        // 读取失败不阻塞接入，允许稍后在 Bot 管理里补
+      }
+    })();
+  }, [index]);
 
   // 一进引导就把状态固化为 pending：否则启用第一个模型后会被「老库已完成」的兼容逻辑踢出引导。
   useEffect(() => {
@@ -221,6 +266,46 @@ export function SetupPage() {
     }
   };
 
+  const platformMeta = useMemo(
+    () => platforms.find((p) => p.id === platformId) ?? platforms[0],
+    [platforms, platformId],
+  );
+
+  const pickPlatform = (id: BotPlatform) => {
+    setPlatformId(id);
+    setPlatformFields({});
+  };
+
+  const saveBot = async () => {
+    const meta = platformMeta;
+    if (meta) {
+      for (const field of meta.fields) {
+        if (!field.required) continue;
+        if (platformFields[field.key]?.trim()) continue;
+        toast.push(`${field.label} 必填`, "error");
+        return;
+      }
+    }
+    setSavingBot(true);
+    try {
+      await api.createBot({
+        name: botName.trim() || meta?.label || "我的 Bot",
+        platform: platformId,
+        fields: platformFields,
+        personaId: botPersonaId || null,
+        modelId: botModelId || null,
+        enabled: true,
+      });
+      await refresh();
+      toast.push("Bot 已创建", "success");
+      setIndex(5);
+    } catch (err) {
+      toast.push((err as Error).message, "error");
+    } finally {
+      setSavingBot(false);
+    }
+  };
+
   const finish = async () => {
     setFinishing(true);
     try {
@@ -273,7 +358,7 @@ export function SetupPage() {
           <StepRail index={index} />
           {counts && (
             <div className="mt-4 border-t border-rule pt-3 font-mono text-[11px] uppercase tracking-[0.08em] text-muted">
-              已配 {counts.modelsEnabled} 模型 · {counts.personas} 角色
+              已配 {counts.modelsEnabled} 模型 · {counts.personas} 角色 · {counts.bots} Bot
             </div>
           )}
         </aside>
@@ -586,6 +671,129 @@ export function SetupPage() {
                 </div>
               </CardContent>
             </Card>
+          ) : index === 4 ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>接入平台</CardTitle>
+                <Badge variant="secondary">可跳过</Badge>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-[13px] leading-relaxed text-muted">
+                  选择一个机器人平台并填入凭据，创建完成后即可用对应 App 和你的角色聊天。
+                  支持 QQ、Telegram、Discord、Slack、飞书、钉钉；其余平台可以之后在「Bot 管理」里继续添加。
+                </p>
+
+                <div>
+                  <Label>机器人平台</Label>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    {platforms.map((platform) => {
+                      const active = platform.id === platformId;
+                      return (
+                        <button
+                          key={platform.id}
+                          type="button"
+                          onClick={() => pickPlatform(platform.id)}
+                          className={cn(
+                            "flex items-center gap-2 border px-2.5 py-2 text-left transition-colors",
+                            active
+                              ? "border-stamp bg-stamp/[0.06] text-ink"
+                              : "border-rule text-ink/80 hover:border-ink/30 hover:bg-ink/[0.03]",
+                          )}
+                        >
+                          <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted">
+                            {platform.short}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-[12.5px]">{platform.label}</span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-stamp" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {platformMeta && (
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-muted">{platformMeta.description}</p>
+                  )}
+                </div>
+
+                {platformMeta?.fields.map((field) => (
+                  <div key={field.key}>
+                    <Label htmlFor={`setup-platform-${field.key}`}>{field.label}</Label>
+                    <Input
+                      id={`setup-platform-${field.key}`}
+                      type={field.secret ? "password" : "text"}
+                      value={platformFields[field.key] ?? ""}
+                      onChange={(e) =>
+                        setPlatformFields((prev) => ({ ...prev, [field.key]: e.target.value }))
+                      }
+                      placeholder={field.placeholder ?? field.label}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    {field.help && <p className="mt-1 text-[12px] leading-relaxed text-muted">{field.help}</p>}
+                  </div>
+                ))}
+
+                {platformMeta?.notes.length ? (
+                  <ul className="space-y-1 border-l-[3px] border-rule bg-ink/[0.02] px-3 py-2 text-[12px] leading-relaxed text-muted">
+                    {platformMeta.notes.map((note) => (
+                      <li key={note}>· {note}</li>
+                    ))}
+                  </ul>
+                ) : null}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="setup-bot-name">Bot 名称</Label>
+                    <Input
+                      id="setup-bot-name"
+                      value={botName}
+                      onChange={(e) => setBotName(e.target.value)}
+                      placeholder="用于后台识别，可留空"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="setup-bot-persona">绑定角色</Label>
+                    <Select
+                      id="setup-bot-persona"
+                      value={botPersonaId}
+                      onChange={(e) => setBotPersonaId(e.target.value)}
+                    >
+                      <option value="">（不绑定）</option>
+                      {availablePersonas.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Label htmlFor="setup-bot-model">使用模型</Label>
+                    <Select id="setup-bot-model" value={botModelId} onChange={(e) => setBotModelId(e.target.value)}>
+                      <option value="">（跟随默认模型）</option>
+                      {availableModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}（{m.provider}/{m.modelId}）
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-4">
+                  <Button variant="ghost" onClick={() => setIndex(3)}>
+                    <ArrowLeft className="h-4 w-4" /> 上一步
+                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="outline" onClick={() => setIndex(5)}>
+                      跳过
+                    </Button>
+                    <Button onClick={saveBot} disabled={savingBot}>
+                      {savingBot && <Loader2 className="h-4 w-4 animate-spin" />}
+                      创建 Bot 并继续
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
           ) : (
             <Card>
               <CardHeader>
@@ -603,6 +811,7 @@ export function SetupPage() {
                     { label: "模型", value: counts?.models ?? 0 },
                     { label: "已启用", value: counts?.modelsEnabled ?? 0 },
                     { label: "角色", value: counts?.personas ?? 0 },
+                    { label: "Bot", value: counts?.bots ?? 0 },
                   ].map((item) => (
                     <div key={item.label} className="bg-panel px-3 py-3">
                       <div className="font-display text-[22px] leading-none text-ink">{item.value}</div>
@@ -614,7 +823,7 @@ export function SetupPage() {
                 <ul className="space-y-2 text-[13px] leading-relaxed text-ink">
                   <li className="flex gap-2">
                     <span className="font-mono text-[11px] text-stamp">01</span>
-                    去「Bot 管理」填 QQ 开放平台的 AppID / ClientSecret，并绑定刚建的角色。
+                    去「Bot 管理」检查刚接入的平台凭据，Webhook 平台记得把回调地址填到平台后台。
                   </li>
                   <li className="flex gap-2">
                     <span className="font-mono text-[11px] text-stamp">02</span>
@@ -627,7 +836,7 @@ export function SetupPage() {
                 </ul>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-4">
-                  <Button variant="ghost" onClick={() => setIndex(3)}>
+                  <Button variant="ghost" onClick={() => setIndex(4)}>
                     <ArrowLeft className="h-4 w-4" /> 上一步
                   </Button>
                   <Button size="lg" onClick={finish} disabled={finishing}>

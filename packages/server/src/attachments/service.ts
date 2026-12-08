@@ -144,11 +144,12 @@ async function assertPublicHttpUrl(raw: string): Promise<void> {
 export async function downloadImageAsDataUrl(
   url: string,
   maxBytes: number,
+  headers?: Record<string, string>,
 ): Promise<{ dataUrl: string; mediaType: SupportedImageMime }> {
   const target = normalizeMediaUrl(url);
   if (!target) throw new Error("缺少下载地址");
   await assertPublicHttpUrl(target);
-  const res = await fetchWithTimeout(target, { timeoutMs: 15000 });
+  const res = await fetchWithTimeout(target, { timeoutMs: 15000, headers });
   if (!res.ok) throw new Error(`下载失败 ${res.status}`);
   const lenHeader = Number(res.headers.get("content-length") ?? "0");
   if (lenHeader && lenHeader > maxBytes) throw new Error(`图片过大（${Math.round(lenHeader / 1024)}KB）`);
@@ -175,7 +176,7 @@ export async function buildImageParts(
     const name = fileNameOf(att, i);
     if (!att.url || !isQQImageAttachment(att)) continue;
     try {
-      const { dataUrl, mediaType } = await downloadImageAsDataUrl(att.url, limit.maxBytes);
+      const { dataUrl, mediaType } = await downloadImageAsDataUrl(att.url, limit.maxBytes, att.headers);
       if (!limit.mimes.includes(mediaType)) {
         throw new Error(`当前模型不支持 ${mediaType}（支持：${limit.mimes.join(" / ")}）`);
       }
@@ -189,11 +190,11 @@ export async function buildImageParts(
   return { parts, skipped };
 }
 
-async function download(url: string, maxBytes: number): Promise<Buffer> {
+async function download(url: string, maxBytes: number, headers?: Record<string, string>): Promise<Buffer> {
   const target = normalizeMediaUrl(url);
   if (!target) throw new Error("缺少下载地址");
   await assertPublicHttpUrl(target);
-  const res = await fetchWithTimeout(target, { timeoutMs: 15000 });
+  const res = await fetchWithTimeout(target, { timeoutMs: 15000, headers });
   if (!res.ok) throw new Error(`下载失败 ${res.status}`);
   const lenHeader = Number(res.headers.get("content-length") ?? "0");
   if (lenHeader && lenHeader > maxBytes) throw new Error(`文件过大（${Math.round(lenHeader / 1024)}KB）`);
@@ -234,7 +235,7 @@ export async function buildFileContext(attachments: QQAttachment[] | undefined):
       continue;
     }
     try {
-      const buf = await download(att.url, settings.fileMaxBytes);
+      const buf = await download(att.url, settings.fileMaxBytes, att.headers);
       if (looksBinary(buf)) {
         result.skipped.push({ name, reason: "疑似二进制文件，已跳过" });
         continue;

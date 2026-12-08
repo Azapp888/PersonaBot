@@ -75,7 +75,7 @@ export function invalidateToken(botId: string): void {
 
 /** 定时任务：刷新即将过期的 token（提前刷新窗口内） */
 export async function refreshExpiringTokens(): Promise<void> {
-  for (const bot of botRepo.listEnabled()) {
+  for (const bot of botRepo.listEnabled().filter((b) => b.platform === "qq")) {
     try {
       await getAccessToken(bot);
     } catch (err) {

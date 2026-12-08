@@ -9,6 +9,7 @@ import { registerApiKeyAuth } from "./auth/api-key";
 import { authRoutes } from "./routes/auth";
 import { setupRoutes } from "./routes/setup";
 import { botRoutes } from "./routes/bots";
+import { platformRoutes } from "./routes/platforms";
 import { personaRoutes } from "./routes/personas";
 import { modelRoutes } from "./routes/models";
 import { searchRoutes } from "./routes/search";
@@ -120,6 +121,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(setupRoutes);
   await app.register(openApiRoutes);
   await app.register(openApiAdminRoutes);
+  await app.register(platformRoutes);
   await app.register(botRoutes);
   await app.register(personaRoutes);
   await app.register(modelRoutes);

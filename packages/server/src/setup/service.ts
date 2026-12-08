@@ -3,6 +3,7 @@ import { settingRepo } from "../db/repos/settings";
 import { modelRepo } from "../db/repos/models";
 import { providerRepo } from "../db/repos/providers";
 import { personaRepo } from "../db/repos/personas";
+import { botRepo } from "../db/repos/bots";
 import { PRESET_LABELS, PROVIDER_DEFAULT_BASE } from "../llm/provider-classify";
 
 /**
@@ -20,7 +21,7 @@ const SETUP_STATE_KEY = "setupState";
 const SETUP_COMPLETED_AT_KEY = "setupCompletedAt";
 
 export type SetupState = "pending" | "done";
-export type SetupStep = "security" | "provider" | "model" | "persona" | "done";
+export type SetupStep = "security" | "provider" | "model" | "persona" | "platform" | "done";
 
 export interface SetupSecurityCheck {
   isProd: boolean;
@@ -37,6 +38,7 @@ export interface SetupCounts {
   models: number;
   modelsEnabled: number;
   personas: number;
+  bots: number;
 }
 
 export interface SetupStatus {
@@ -92,6 +94,7 @@ function counts(): SetupCounts {
     models: models.length,
     modelsEnabled: models.filter((m) => m.enabled).length,
     personas: personaRepo.list().length,
+    bots: botRepo.list().length,
   };
 }
 
@@ -109,6 +112,7 @@ function security(): SetupSecurityCheck {
 function suggestedStep(c: SetupCounts): SetupStep {
   if (c.modelsEnabled === 0) return "provider";
   if (c.personas === 0) return "persona";
+  if (c.bots === 0) return "platform";
   return "done";
 }
 

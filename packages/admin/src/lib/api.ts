@@ -17,6 +17,7 @@ import type {
   ModelRecord,
   Persona,
   PersonaSchedule,
+  PlatformMeta,
   ProactiveRunResult,
   ProviderGroup,
   ScheduleSegment,
@@ -176,7 +177,8 @@ export const api = {
   // bots
   bots: () => request<Bot[]>("GET", "/api/bots"),
   botStatus: () => request<Bot[]>("GET", "/api/bots/status"),
-  createBot: (data: Partial<Bot> & { clientSecret?: string }) => request<Bot>("POST", "/api/bots", data),
+  botPlatforms: () => request<{ items: PlatformMeta[] }>("GET", "/api/bots/platforms"),
+  createBot: (data: any) => request<Bot>("POST", "/api/bots", data),
   updateBot: (id: string, data: any) => request<Bot>("PUT", `/api/bots/${encodeURIComponent(id)}`, data),
   toggleBot: (id: string) => request<Bot>("POST", `/api/bots/${encodeURIComponent(id)}/toggle`),
   restartBot: (id: string) => request<{ ok: boolean }>("POST", `/api/bots/${encodeURIComponent(id)}/restart`),

@@ -20,7 +20,8 @@ import { captureRealtimeFacts } from "../memory/realtime";
 import { buildScheduleContext } from "../memory/schedule";
 import { generatePainting, canPaint, type PaintingResult } from "../painting/service";
 import { notifyUserReplied } from "../proactive/service";
-import { QQApiClient } from "../qq/client";
+import { platformManager } from "../platforms/manager";
+import { fallbackTarget } from "../platforms/util";
 import { settingsService } from "../settings/service";
 import { logger } from "../logger";
 import { sysLog } from "../logging";
@@ -947,21 +948,23 @@ class MessagePipeline {
 
   private async send(batch: Batch, reply: string, painting?: PaintingResult): Promise<void> {
     const event = batch.lastEvent;
+    const target = event.target ?? fallbackTarget(event);
     try {
       if (painting?.ok && (painting.imageUrl || painting.imageBase64)) {
-        const client = new QQApiClient(batch.bot);
-        const scope =
-          event.type === "c2c"
-            ? ({ type: "c2c", openid: event.authorId } as const)
-            : event.type === "group"
-              ? ({ type: "group", groupOpenid: event.groupOpenid! } as const)
-              : null;
-        if (scope) {
-          const fileInfo = await client.uploadFile(scope, { url: painting.imageUrl, base64: painting.imageBase64 });
-          if (fileInfo) {
-            await client.sendImageByFileInfo(scope, fileInfo, event.msgId);
-            return;
-          }
+        try {
+          await platformManager.sendImage(
+            batch.bot,
+            target,
+            { url: painting.imageUrl, base64: painting.imageBase64 },
+            { replyTo: event.msgId },
+          );
+          return;
+        } catch (err) {
+          // 某些平台不支持图片或上传失败时，退回发送图片地址文本，避免整条回复丢失。
+          logger.warn(
+            { botId: batch.bot.id, platform: batch.bot.platform, err: (err as Error).message },
+            "send painting failed, fallback to text",
+          );
         }
       }
       await this.sendSegments(batch, reply, 1);
@@ -976,31 +979,24 @@ class MessagePipeline {
    */
   private async sendSegments(batch: Batch, text: string, startSeq: number): Promise<void> {
     const event = batch.lastEvent;
+    const target = event.target ?? fallbackTarget(event);
     const settings = settingsService.get();
-    const client = new QQApiClient(batch.bot);
-    // 被动回复上限：单聊 4 次 / 群聊 5 次，超出部分合并进最后一条。
-    const sceneCap = event.type === "c2c" ? 4 : event.type === "group" ? 5 : settings.splitMaxMessages;
+    // QQ 被动回复上限：单聊 4 次 / 群聊 5 次；其它平台只受通用分段数限制。
+    const sceneCap =
+      batch.bot.platform === "qq" && event.type === "c2c"
+        ? 4
+        : batch.bot.platform === "qq" && event.type === "group"
+          ? 5
+          : settings.splitMaxMessages;
     const totalCap = Math.max(1, Math.min(settings.splitMaxMessages, sceneCap));
     const slots = Math.max(1, totalCap - (startSeq - 1));
     const segments = settings.splitMessages ? splitReply(text, slots) : [text.trim()].filter(Boolean);
     let seq = startSeq;
     for (const segment of segments) {
       if (!segment.trim()) continue;
-      await this.deliver(client, event, segment, seq);
+      await platformManager.sendText(batch.bot, target, segment, { replyTo: event.msgId, seq });
       seq += 1;
       if (seq <= totalCap) await sleep(300);
-    }
-  }
-
-  private async deliver(client: QQApiClient, event: QQMessageEvent, segment: string, msgSeq: number): Promise<void> {
-    if (event.type === "c2c") {
-      await client.sendC2C(event.authorId, segment, event.msgId, msgSeq);
-    } else if (event.type === "group") {
-      await client.sendGroup(event.groupOpenid!, segment, event.msgId, msgSeq);
-    } else if (event.type === "guild") {
-      await client.sendGuildChannel(event.channelId!, segment, event.msgId);
-    } else if (event.type === "direct") {
-      await client.sendDirect(event.guildId!, segment, event.msgId);
     }
   }
 

@@ -70,12 +70,18 @@ test("setupService：进入引导即固化 pending，启用模型后不会被踢
   assert.equal(setupService.status().counts.modelsEnabled, 1);
 });
 
-test("setupService：有模型无角色时建议补一个角色", async () => {
+test("setupService：有模型无角色时建议补一个角色，建角色后建议接入平台", async () => {
   const { personaRepo } = await import("../src/db/repos/personas");
+  const { botRepo } = await import("../src/db/repos/bots");
   const { setupService } = await import("../src/setup/service");
   assert.equal(setupService.status().suggestedStep, "persona");
 
   personaRepo.create({ name: "默认角色" });
+  assert.equal(setupService.status().suggestedStep, "platform");
+  assert.equal(setupService.status().counts.bots, 0);
+
+  botRepo.create({ name: "测试 Bot", appId: "123456", clientSecret: "secret" });
+  assert.equal(setupService.status().counts.bots, 1);
   assert.equal(setupService.status().suggestedStep, "done");
 });
 

@@ -1,7 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { runProactiveCycle, runDailyGreetings } from "../proactive/service";
-import { refreshExpiringTokens } from "../qq/token";
-import { botManager } from "../qq/manager";
+import { platformManager } from "../platforms/manager";
 import { messagePipeline } from "../pipeline/message-pipeline";
 import { logger } from "../logger";
 import { systemClock } from "../utils/clock";
@@ -25,13 +24,13 @@ export async function systemRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/system/tokens/refresh", { preHandler: [app.authenticate] }, async () => {
-    await refreshExpiringTokens();
+    await platformManager.refreshTokens();
     return { ok: true };
   });
 
   app.post("/api/system/bots/reload", { preHandler: [app.authenticate] }, async () => {
-    await botManager.reload();
-    return { ok: true, statuses: botManager.getStatuses() };
+    await platformManager.reload();
+    return { ok: true, statuses: platformManager.getStatuses() };
   });
 
   app.get("/api/system/pipeline", { preHandler: [app.authenticate] }, async () => {

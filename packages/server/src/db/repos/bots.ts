@@ -1,10 +1,30 @@
 import type Database from "better-sqlite3";
 import { getDb } from "../index";
-import type { Bot } from "../../types";
+import type { Bot, BotPlatform } from "../../types";
 import { newId, now } from "../../utils/id";
 import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
 
 const PROACTIVE_MAX_LIMIT = 10;
+
+function parseConfig(raw: unknown): Record<string, string> {
+  if (typeof raw !== "string" || !raw) return {};
+  const plain = tryDecryptSecret(raw, { scope: "bot.config" });
+  if (!plain) return {};
+  try {
+    const obj = JSON.parse(plain);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, String(v)]));
+  } catch {
+    return {};
+  }
+}
+
+function serializeConfig(config: Record<string, string> | undefined): string {
+  if (!config) return "";
+  const entries = Object.entries(config).filter(([, v]) => v !== undefined && v !== null && v !== "");
+  if (!entries.length) return "";
+  return encryptSecret(JSON.stringify(Object.fromEntries(entries)));
+}
 
 /** 主动消息条数收敛到 1..10，避免误填 0 或过大值。 */
 function clampProactiveMax(value: number | undefined): number {
@@ -17,8 +37,10 @@ function map(row: any): Bot {
   return {
     id: row.id,
     name: row.name,
+    platform: (row.platform ?? "qq") as BotPlatform,
     appId: row.app_id,
     clientSecret: row.client_secret,
+    config: parseConfig(row.config),
     accessToken: row.access_token,
     tokenExpiresAt: row.token_expires_at,
     personaId: row.persona_id,
@@ -36,8 +58,10 @@ function map(row: any): Bot {
 
 export interface BotInput {
   name: string;
+  platform?: BotPlatform;
   appId: string;
   clientSecret: string;
+  config?: Record<string, string>;
   personaId?: string | null;
   modelId?: string | null;
   enabled?: boolean;
@@ -71,14 +95,16 @@ export const botRepo = {
     const ts = now();
     this.db()
       .prepare(
-        `INSERT INTO bots (id, name, app_id, client_secret, persona_id, model_id, enabled, agent_enabled, proactive_enabled, proactive_max_messages, search_enabled, search_provider_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bots (id, name, platform, app_id, client_secret, config, persona_id, model_id, enabled, agent_enabled, proactive_enabled, proactive_max_messages, search_enabled, search_provider_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.name,
+        input.platform ?? "qq",
         input.appId,
         encryptSecret(input.clientSecret),
+        serializeConfig(input.config),
         input.personaId ?? null,
         input.modelId ?? null,
         input.enabled === false ? 0 : 1,
@@ -95,13 +121,16 @@ export const botRepo = {
   update(id: string, input: Partial<BotInput>): Bot | null {
     const current = this.find(id);
     if (!current) return null;
+    const mergedConfig = input.config ? { ...current.config, ...input.config } : current.config;
     const next = {
       name: input.name ?? current.name,
+      platform: input.platform ?? current.platform,
       appId: input.appId ?? current.appId,
       clientSecret:
         input.clientSecret && input.clientSecret !== current.clientSecret
           ? encryptSecret(input.clientSecret)
           : current.clientSecret,
+      config: serializeConfig(mergedConfig),
       personaId: input.personaId !== undefined ? input.personaId : current.personaId,
       modelId: input.modelId !== undefined ? input.modelId : current.modelId,
       enabled: input.enabled !== undefined ? input.enabled : current.enabled,
@@ -114,12 +143,14 @@ export const botRepo = {
     };
     this.db()
       .prepare(
-        `UPDATE bots SET name = ?, app_id = ?, client_secret = ?, persona_id = ?, model_id = ?, enabled = ?, agent_enabled = ?, proactive_enabled = ?, proactive_max_messages = ?, search_enabled = ?, search_provider_id = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE bots SET name = ?, platform = ?, app_id = ?, client_secret = ?, config = ?, persona_id = ?, model_id = ?, enabled = ?, agent_enabled = ?, proactive_enabled = ?, proactive_max_messages = ?, search_enabled = ?, search_provider_id = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         next.name,
+        next.platform,
         next.appId,
         next.clientSecret,
+        next.config,
         next.personaId,
         next.modelId,
         next.enabled ? 1 : 0,

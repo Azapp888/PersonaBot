@@ -5,15 +5,17 @@
 
 [简体中文](README.md) | [English](docs/readme/README.en.md) | [繁體中文](docs/readme/README.zh-TW.md) | [日本語](docs/readme/README.ja.md) | [한국어](docs/readme/README.ko.md) | [Español](docs/readme/README.es.md) | [Français](docs/readme/README.fr.md) | [Deutsch](docs/readme/README.de.md) | [Português (Brasil)](docs/readme/README.pt-BR.md) | [安全修复报告](docs/REPORT-2026-12-05-security-audit.md)
 
-轻量级角色扮演 QQ Bot 管理系统。每个 QQ Bot 绑定一个角色人格（Persona），每次对话都以该角色的身份运行；人格提示词、技能插件、命令池、绘画配置全部可在管理后台配置；记忆系统采用分层总结 + 时间感知架构；支持多 Bot 独立运行。
+轻量级多平台角色扮演机器人管理系统。每个 Bot 绑定一个角色人格（Persona），每次对话都以该角色的身份运行；人格提示词、技能插件、命令池、绘画配置全部可在管理后台配置；记忆系统采用分层总结 + 时间感知架构；支持多 Bot、多平台独立运行。
+
+当前已接入 **QQ、Telegram、Discord、Slack、飞书、钉钉**。
 
 当前版本同时具备：
 
 - **提供商级模型管理**：按提供商卡片统一配置名称 / Base URL / 密钥，一键检测拉取可用模型，支持多模态能力扫描与真实品牌图标；
-- **图片与文件理解**：支持 QQ 图片、附件输入，主模型不支持读图时自动改由视觉副模型转述后重试；
+- **图片与文件理解**：支持各平台图片、附件输入，主模型不支持读图时自动改由视觉副模型转述后重试；
 - **完整日志体系**：消息日志记录「说了什么」，运行日志记录「做了什么、耗时、为何失败」，支持筛选、分页与 JSON / Markdown 导出；
 - **分层记忆与会话治理**：滚动摘要 + 滑动窗口 + 核心记忆 + 增量注入，配合会话超时迁移与状态护栏；
-- **首次安装引导**：登录后自动检查安全基线、接入模型、启用模型并创建首个角色，老库升级不会被强制打断。
+- **首次安装引导**：登录后自动检查安全基线、接入模型、启用模型、创建首个角色并接入机器人平台，老库升级不会被强制打断。
 
 ## 下载与发布
 
@@ -34,6 +36,19 @@
 - 新增首次安装引导与多语言文档，修复 GitHub Actions 中 `pnpm/action-setup` 版本冲突。
 - 完整说明见 [安全审计修复与近期更新报告](docs/REPORT-2026-12-05-security-audit.md)。
 
+## 支持的机器人平台
+
+| 平台 | 连接方式 | 需要的凭据 | 需要公网回调 |
+| --- | --- | --- | --- |
+| QQ | WebSocket 网关（官方机器人 API v2） | AppID + ClientSecret | 否 |
+| Telegram | 长轮询 `getUpdates` | Bot Token | 否 |
+| Discord | Gateway WebSocket + REST | Bot Token（可选 Application ID） | 否 |
+| Slack | Socket Mode | Bot OAuth Token（`xoxb-`）+ App-Level Token（`xapp-`） | 否 |
+| 飞书 / Lark | 事件订阅 HTTP 回调 | App ID + App Secret（可选 Verification Token / Encrypt Key） | 是 |
+| 钉钉 | 机器人 HTTP 回调 | Client ID + Client Secret（可选 RobotCode / 群机器人 Webhook） | 是 |
+
+> 群聊 / 频道中默认只在 **@机器人** 或被回复时响应，私聊始终响应。飞书与钉钉需要把管理后台显示的回调地址填写到平台后台。
+
 ## 技术栈
 
 | 层 | 选型 |
@@ -43,7 +58,7 @@
 | 数据库 | SQLite（better-sqlite3），自带迁移 |
 | 缓存 | 内存缓存 + 文件缓存（不引入 Redis） |
 | 定时任务 | node-cron |
-| QQ 接入 | QQ 官方机器人 API v2（HTTPS OpenAPI + WebSocket 网关） |
+| 机器人接入 | 抽象适配层，支持 QQ / Telegram / Discord / Slack / 飞书 / 钉钉 |
 | AI 模型 | 统一 LLM Provider 接口（OpenAI 兼容 / Anthropic / Google / 自定义 / Mock），内置提供商预设与模型自动检测 |
 | 多模态 | 图片直传与视觉副模型降级（主模型拒绝图片时自动转述后重试） |
 | 部署 | 管理后台 + API 同进程挂载指定端口，支持 Docker / pm2 / systemd |
@@ -78,11 +93,8 @@ PersonaBot/
     │       │   ├── discover.ts  # 提供商模型自动检测
     │       │   ├── vision*.ts   # 读图判定 / 扫描 / 转述降级
     │       │   └── factory.ts   # 依据角色 / Bot 配置解析 Provider
-    │       ├── qq/              # QQ Bot 接入
-    │       │   ├── token.ts     # access_token 获取与自动刷新
-    │       │   ├── client.ts    # OpenAPI 消息发送 / 取网关
-    │       │   ├── gateway.ts   # WebSocket 网关（心跳 / 重连 / 事件解析）
-    │       │   └── manager.ts   # 多 Bot 网关管理
+    │       ├── qq/              # QQ 协议实现（token / client / gateway）
+    │       ├── platforms/       # 多平台适配层（catalog / manager / adapters）
     │       ├── attachments/     # 图片 / 文件附件处理
     │       ├── moderation/      # 敏感词过滤（可选）
     │       ├── context/         # 滑动窗口 / 滚动摘要 / 状态机 / 护栏
@@ -275,7 +287,7 @@ node packages/server/dist/scripts/backup.js 20
 
 | 表 | 说明 |
 | --- | --- |
-| `bots` | QQ Bot 实例，ClientSecret 加密存储，绑定 persona |
+| `bots` | 机器人实例，平台凭据加密存储，绑定 persona |
 | `personas` | 角色人格定义包（提示词 / 性格 / 技能 / 命令池 / 绘画 / 模型配置） |
 | `models` | LLM 模型配置（Provider / API Key / Base / 温度 / 最大 token / 读图 / 启用） |
 | `providers` | 提供商级配置（名称 / Base / 加密密钥），支持暂无模型的空提供商 |

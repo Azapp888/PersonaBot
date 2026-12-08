@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ExternalLink, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { Bot, ModelRecord, Persona, SearchProviderRecord } from "@/lib/types";
+import type { Bot, BotPlatform, ModelRecord, Persona, PlatformMeta, SearchProviderRecord } from "@/lib/types";
 import {
   Badge,
   Button,
@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/primitives";
 import { Modal } from "@/components/ui/modal";
 import { useToast } from "@/components/ui/toast";
-import { formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime } from "@/lib/utils";
 
 const stateMap: Record<string, { label: string; variant: any }> = {
   connected: { label: "在线", variant: "success" },
@@ -27,10 +27,31 @@ const stateMap: Record<string, { label: string; variant: any }> = {
   disabled: { label: "已停用", variant: "secondary" },
 };
 
-const emptyForm = {
+const modeLabel: Record<string, string> = {
+  gateway: "WebSocket",
+  polling: "长轮询",
+  socket: "Socket Mode",
+  webhook: "HTTP 回调",
+};
+
+interface BotForm {
+  name: string;
+  platform: BotPlatform;
+  fields: Record<string, string>;
+  personaId: string;
+  modelId: string;
+  enabled: boolean;
+  agentEnabled: boolean;
+  proactiveEnabled: boolean;
+  proactiveMaxMessages: number;
+  searchEnabled: boolean;
+  searchProviderId: string;
+}
+
+const emptyForm: BotForm = {
   name: "",
-  appId: "",
-  clientSecret: "",
+  platform: "qq",
+  fields: {},
   personaId: "",
   modelId: "",
   enabled: true,
@@ -47,22 +68,25 @@ export function BotsPage() {
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [models, setModels] = useState<ModelRecord[]>([]);
   const [searchProviders, setSearchProviders] = useState<SearchProviderRecord[]>([]);
+  const [platforms, setPlatforms] = useState<PlatformMeta[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Bot | null>(null);
-  const [form, setForm] = useState({ ...emptyForm });
+  const [form, setForm] = useState<BotForm>({ ...emptyForm });
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
-    const [b, p, m, sp] = await Promise.all([
+    const [b, p, m, sp, pf] = await Promise.all([
       api.botStatus(),
       api.personas(),
       api.models(),
       api.searchProviders().catch(() => ({ presets: [], providers: [] })),
+      api.botPlatforms().catch(() => ({ items: [] })),
     ]);
     setBots(b);
     setPersonas(p);
     setModels(m);
     setSearchProviders(sp.providers);
+    setPlatforms(pf.items);
   };
 
   useEffect(() => {
@@ -71,9 +95,14 @@ export function BotsPage() {
     return () => clearInterval(timer);
   }, []);
 
+  const meta = useMemo(
+    () => platforms.find((p) => p.id === form.platform) ?? platforms[0],
+    [platforms, form.platform],
+  );
+
   const openCreate = () => {
     setEditing(null);
-    setForm({ ...emptyForm });
+    setForm({ ...emptyForm, platform: platforms[0]?.id ?? "qq", fields: {} });
     setModalOpen(true);
   };
 
@@ -81,8 +110,8 @@ export function BotsPage() {
     setEditing(bot);
     setForm({
       name: bot.name,
-      appId: bot.appId,
-      clientSecret: "",
+      platform: bot.platform,
+      fields: bot.appId ? { appId: bot.appId } : {},
       personaId: bot.personaId ?? "",
       modelId: bot.modelId ?? "",
       enabled: bot.enabled,
@@ -95,12 +124,42 @@ export function BotsPage() {
     setModalOpen(true);
   };
 
+  const pickPlatform = (platform: BotPlatform) => {
+    setForm({ ...form, platform, fields: {} });
+  };
+
+  const setField = (key: string, value: string) => {
+    setForm({ ...form, fields: { ...form.fields, [key]: value } });
+  };
+
   const save = async () => {
+    if (!form.name.trim()) {
+      push("请填写 Bot 名称", "error");
+      return;
+    }
+    if (meta) {
+      for (const field of meta.fields) {
+        if (!field.required) continue;
+        if (form.fields[field.key]?.trim()) continue;
+        if (editing) {
+          const configured =
+            field.key === "appId"
+              ? !!editing.appId
+              : field.key === "clientSecret"
+                ? editing.clientSecretSet
+                : editing.configSet.includes(field.key);
+          if (configured) continue;
+        }
+        push(`${field.label} 必填`, "error");
+        return;
+      }
+    }
     setSaving(true);
     try {
       const payload: any = {
-        name: form.name,
-        appId: form.appId,
+        name: form.name.trim(),
+        platform: form.platform,
+        fields: form.fields,
         personaId: form.personaId || null,
         modelId: form.modelId || null,
         enabled: form.enabled,
@@ -110,16 +169,10 @@ export function BotsPage() {
         searchEnabled: form.searchEnabled,
         searchProviderId: form.searchProviderId || null,
       };
-      if (form.clientSecret) payload.clientSecret = form.clientSecret;
       if (editing) {
         await api.updateBot(editing.id, payload);
         push("Bot 已更新", "success");
       } else {
-        if (!form.clientSecret) {
-          push("新建 Bot 需要填写 ClientSecret", "error");
-          setSaving(false);
-          return;
-        }
         await api.createBot(payload);
         push("Bot 已创建", "success");
       }
@@ -132,19 +185,52 @@ export function BotsPage() {
     }
   };
 
+  const callbackUrl =
+    editing?.callbackPath && typeof window !== "undefined"
+      ? `${window.location.origin}${editing.callbackPath}`
+      : null;
+
   return (
     <div className="space-y-5">
       <Card>
         <CardHeader>
-          <CardTitle>接入指引</CardTitle>
-          <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted">4 步</span>
+          <CardTitle>支持的机器人平台</CardTitle>
+          <Badge variant="secondary">{platforms.length} 家</Badge>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
+          <div className="grid gap-px border border-rule bg-rule sm:grid-cols-2 xl:grid-cols-3">
+            {platforms.map((platform) => (
+              <div key={platform.id} className="bg-panel p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-7 w-7 items-center justify-center border border-rule font-mono text-[10px] text-ink">
+                      {platform.short}
+                    </span>
+                    <span className="text-[13px] font-medium text-ink">{platform.label}</span>
+                  </div>
+                  <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted">
+                    {modeLabel[platform.mode] ?? platform.mode}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-muted">{platform.description}</p>
+                <a
+                  href={platform.consoleUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 inline-flex items-center gap-1 font-mono text-[11px] text-stamp hover:underline"
+                >
+                  打开平台 <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            ))}
+            {platforms.length === 0 && (
+              <div className="bg-panel p-4 text-[13px] text-muted">正在读取平台列表…</div>
+            )}
+          </div>
           <ol className="space-y-1.5 text-[13px] leading-relaxed text-muted">
-            <li>1. 前往 QQ 开放平台（q.qq.com）创建机器人，选择「QQ 机器人」并完成主体认证。</li>
-            <li>2. 在「开发设置」中获取 AppID 与 ClientSecret。</li>
-            <li>3. 点击「新建 Bot」，填写 AppID、ClientSecret 并绑定一个角色人格。</li>
-            <li>4. 本系统通过 WebSocket 网关接收事件，无需配置公网回调地址。</li>
+            <li>1. 点击「新建 Bot」，选择机器人平台。</li>
+            <li>2. 按提示填入该平台的凭据，并绑定一个角色人格。</li>
+            <li>3. Webhook 平台（飞书 / 钉钉）创建后会在列表里显示回调地址，复制到平台后台即可。</li>
           </ol>
         </CardContent>
       </Card>
@@ -172,19 +258,19 @@ export function BotsPage() {
           </div>
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
-          <table className="w-full min-w-[900px] text-[13.5px]">
+          <table className="w-full min-w-[1000px] text-[13.5px]">
             <thead>
               <tr className="border-b border-rule text-left">
                 <th className="call-label px-4 py-2.5 font-normal">名称</th>
-                <th className="call-label px-4 py-2.5 font-normal">AppID</th>
+                <th className="call-label px-4 py-2.5 font-normal">平台</th>
+                <th className="call-label px-4 py-2.5 font-normal">标识</th>
                 <th className="call-label px-4 py-2.5 font-normal">绑定角色</th>
                 <th className="call-label px-4 py-2.5 font-normal">使用模型</th>
                 <th className="call-label px-4 py-2.5 font-normal">状态</th>
                 <th className="call-label px-4 py-2.5 font-normal">启用</th>
-                <th className="call-label px-4 py-2.5 font-normal">Agent</th>
                 <th className="call-label px-4 py-2.5 font-normal">主动消息</th>
                 <th className="call-label px-4 py-2.5 font-normal">联网搜索</th>
-                <th className="call-label px-4 py-2.5 font-normal">Token 过期</th>
+                <th className="call-label px-4 py-2.5 font-normal">凭据过期</th>
                 <th className="call-label px-4 py-2.5 text-right font-normal">操作</th>
               </tr>
             </thead>
@@ -193,8 +279,21 @@ export function BotsPage() {
                 const st = stateMap[bot.gatewayState ?? "stopped"] ?? stateMap.stopped;
                 return (
                   <tr key={bot.id} className="border-b border-rule last:border-0">
-                    <td className="px-4 py-3 font-medium text-ink">{bot.name}</td>
-                    <td className="px-4 py-3 font-mono text-[11.5px] text-muted">{bot.appId}</td>
+                    <td className="px-4 py-3 font-medium text-ink">
+                      {bot.name}
+                      {bot.callbackPath && (
+                        <div className="mt-1 max-w-[260px] truncate font-mono text-[10px] text-muted" title={bot.callbackPath}>
+                          {bot.callbackPath}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge variant="secondary">{bot.platformLabel}</Badge>
+                      <span className="ml-1.5 font-mono text-[10px] uppercase tracking-[0.06em] text-muted">
+                        {modeLabel[bot.platformMode] ?? bot.platformMode}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-[11.5px] text-muted">{bot.appId || "—"}</td>
                     <td className="px-4 py-3">{bot.personaName ?? <span className="text-muted">未绑定</span>}</td>
                     <td className="px-4 py-3 font-mono text-[11.5px]">
                       {bot.modelName ?? <span className="font-sans text-muted">跟随默认</span>}
@@ -213,13 +312,6 @@ export function BotsPage() {
                             .catch((err) => push((err as Error).message, "error"))
                         }
                       />
-                    </td>
-                    <td className="px-4 py-3">
-                      {bot.agentEnabled ? (
-                        <Badge variant="warning">已启用</Badge>
-                      ) : (
-                        <span className="font-mono text-[11px] text-muted">关闭</span>
-                      )}
                     </td>
                     <td className="px-4 py-3">
                       {bot.proactiveEnabled ? (
@@ -304,20 +396,96 @@ export function BotsPage() {
       >
         <div className="space-y-4">
           <div>
+            <Label>机器人平台</Label>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {platforms.map((platform) => {
+                const active = platform.id === form.platform;
+                return (
+                  <button
+                    key={platform.id}
+                    type="button"
+                    onClick={() => pickPlatform(platform.id)}
+                    className={cn(
+                      "flex items-center gap-2 border px-2.5 py-2 text-left transition-colors",
+                      active
+                        ? "border-stamp bg-stamp/[0.06] text-ink"
+                        : "border-rule text-ink/80 hover:border-ink/30 hover:bg-ink/[0.03]",
+                    )}
+                  >
+                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-muted">{platform.short}</span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px]">{platform.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {meta && <p className="mt-1.5 text-[12px] leading-relaxed text-muted">{meta.description}</p>}
+          </div>
+
+          {meta?.fields.map((field) => {
+            const configured =
+              editing &&
+              (field.key === "appId"
+                ? !!editing.appId
+                : field.key === "clientSecret"
+                  ? editing.clientSecretSet
+                  : editing.configSet.includes(field.key));
+            const placeholder = configured
+              ? "已配置，留空表示不修改"
+              : field.placeholder ?? field.label;
+            return (
+              <div key={field.key}>
+                <Label>
+                  {field.label}
+                  {editing && field.secret && (
+                    <span className="normal-case tracking-normal text-muted">（留空表示不修改）</span>
+                  )}
+                </Label>
+                <Input
+                  type={field.secret ? "password" : "text"}
+                  value={form.fields[field.key] ?? ""}
+                  onChange={(e) => setField(field.key, e.target.value)}
+                  placeholder={placeholder}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                {field.help && <p className="mt-1 text-[12px] leading-relaxed text-muted">{field.help}</p>}
+              </div>
+            );
+          })}
+
+          {meta?.notes.length ? (
+            <ul className="space-y-1 border-l-[3px] border-rule bg-ink/[0.02] px-3 py-2 text-[12px] leading-relaxed text-muted">
+              {meta.notes.map((note) => (
+                <li key={note}>· {note}</li>
+              ))}
+            </ul>
+          ) : null}
+
+          {callbackUrl && (
+            <div>
+              <Label>回调地址（复制到平台后台）</Label>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={callbackUrl} className="font-mono text-[12px]" />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(callbackUrl);
+                    push("回调地址已复制", "success");
+                  }}
+                >
+                  复制
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <div>
             <Label>Bot 名称</Label>
-            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="用于后台识别" />
-          </div>
-          <div>
-            <Label>AppID</Label>
-            <Input value={form.appId} onChange={(e) => setForm({ ...form, appId: e.target.value })} placeholder="QQ 开放平台 AppID" />
-          </div>
-          <div>
-            <Label>ClientSecret {editing && <span className="normal-case tracking-normal">（留空表示不修改）</span>}</Label>
             <Input
-              type="password"
-              value={form.clientSecret}
-              onChange={(e) => setForm({ ...form, clientSecret: e.target.value })}
-              placeholder="QQ 开放平台 ClientSecret"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="用于后台识别"
             />
           </div>
           <div>
@@ -358,7 +526,7 @@ export function BotsPage() {
               <span className="text-[13px] font-medium text-ink">启用主动消息</span>
             </div>
             <p className="text-[12px] leading-relaxed text-muted">
-              开启后，该 Bot 会按角色与用户活跃时段主动发起对话。每个 Bot 独立配置，互不影响。
+              开启后，该 Bot 会按角色与用户活跃时段主动发起对话。需要用户先与 Bot 对话过一次，系统才能记住投递地址。
             </p>
             <div>
               <Label>每个用户每轮最多主动发送条数</Label>
@@ -368,7 +536,6 @@ export function BotsPage() {
                 max={10}
                 value={form.proactiveMaxMessages}
                 onChange={(e) => {
-                  // 输入清空时 Number("") === 0，需夹紧到 1-10，避免保存出 0/NaN
                   const n = Math.round(Number(e.target.value));
                   setForm({ ...form, proactiveMaxMessages: Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : 3 });
                 }}

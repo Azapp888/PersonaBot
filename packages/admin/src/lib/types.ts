@@ -101,9 +101,36 @@ export interface PersonaSchedule {
   createdAt: number;
 }
 
+export type BotPlatform = "qq" | "telegram" | "discord" | "slack" | "feishu" | "dingtalk";
+
+export interface PlatformFieldDef {
+  key: string;
+  label: string;
+  placeholder?: string;
+  required?: boolean;
+  secret?: boolean;
+  help?: string;
+}
+
+export interface PlatformMeta {
+  id: BotPlatform;
+  label: string;
+  short: string;
+  mode: "gateway" | "polling" | "socket" | "webhook";
+  description: string;
+  docsUrl: string;
+  consoleUrl: string;
+  fields: PlatformFieldDef[];
+  callbackPath?: string;
+  notes: string[];
+}
+
 export interface Bot {
   id: string;
   name: string;
+  platform: BotPlatform;
+  platformLabel: string;
+  platformMode: string;
   appId: string;
   personaId: string | null;
   personaName: string | null;
@@ -116,6 +143,8 @@ export interface Bot {
   searchEnabled: boolean;
   searchProviderId: string | null;
   clientSecretSet: boolean;
+  configSet: string[];
+  callbackPath: string | null;
   tokenExpiresAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -546,9 +575,10 @@ export interface SetupCounts {
   models: number;
   modelsEnabled: number;
   personas: number;
+  bots: number;
 }
 
-export type SetupStep = "security" | "provider" | "model" | "persona" | "done";
+export type SetupStep = "security" | "provider" | "model" | "persona" | "platform" | "done";
 
 export interface SetupStatus {
   initialized: boolean;

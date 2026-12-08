@@ -4,7 +4,7 @@ import { runMigrations } from "./db/migrate";
 import { seed } from "./db/seed";
 import { scrubPersonaRoleLayers } from "./persona/scrub";
 import { buildApp } from "./app";
-import { botManager } from "./qq/manager";
+import { platformManager } from "./platforms/manager";
 import { messagePipeline } from "./pipeline/message-pipeline";
 import { startScheduler, stopScheduler } from "./cron/scheduler";
 import { settingsService } from "./settings/service";
@@ -37,13 +37,13 @@ async function main(): Promise<void> {
   const timezone = resolveIanaTimezone(settingsService.get().timezone);
   if (timezone) process.env.TZ = timezone;
 
-  botManager.setHandler((bot, event) => messagePipeline.handle(bot, event));
+  platformManager.setHandler((bot, event) => messagePipeline.handle(bot, event));
 
   const app = await buildApp();
   await app.listen({ host: config.host, port: config.port });
   logger.info({ host: config.host, port: config.port }, "PersonaBot server started");
 
-  await botManager.startAll();
+  await platformManager.startAll();
   startScheduler();
 
   // 上线/部署后自动检测所有模型的读图能力，结果写回 models.supports_vision。
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string) => {
     logger.info({ signal }, "shutting down");
     stopScheduler();
-    botManager.stopAll();
+    platformManager.stopAll();
     await app.close();
     closeDb();
     process.exit(0);

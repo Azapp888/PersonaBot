@@ -9,7 +9,9 @@ import { resolveProviderForBot } from "../llm/factory";
 import { assembleSystemPrompt, buildMemoryContextBlock, buildTimeLine } from "../persona/prompt";
 import { buildMemoryInjection } from "../memory/service";
 import { buildScheduleContext } from "../memory/schedule";
-import { QQApiClient } from "../qq/client";
+import { platformTargetRepo } from "../db/repos/platform-targets";
+import { platformManager } from "../platforms/manager";
+import type { PlatformTarget } from "../types";
 import { settingsService } from "../settings/service";
 import { logger } from "../logger";
 import type { Bot, Persona, UserProfile, AppSettings } from "../types";
@@ -201,16 +203,22 @@ async function deliver(
   reply: string,
   result: ProactiveRunResult,
 ): Promise<void> {
-  const client = new QQApiClient(bot);
   const settings = settingsService.get();
   try {
+    const target =
+      platformTargetRepo.get(bot.id, userId) ??
+      (bot.platform === "qq" ? ({ kind: "c2c", userId } as PlatformTarget) : null);
+    if (!target) {
+      result.errors.push(`${persona.name} → ${userId}：缺少主动消息投递地址（用户尚未与该 Bot 对话）`);
+      return;
+    }
     // 与被动回复一致：设置开启分行发送时，把多行回复拆成多条消息依次发出。
     // 主动消息是主动下发（无 msg_id 被动回复次数限制），但仍遵循同一上限配置。
     const maxParts = Math.max(1, settings.splitMaxMessages);
     const segments = settings.splitMessages ? splitReply(reply, maxParts) : [reply];
     const parts = segments.length ? segments : [reply];
     for (let i = 0; i < parts.length; i++) {
-      await client.sendC2C(userId, parts[i]);
+      await platformManager.sendText(bot, target, parts[i]);
       if (i < parts.length - 1) await sleep(300);
     }
     conversationRepo.append(persona.id, userId, [{ role: "assistant", content: reply, timestamp: Date.now() }]);
