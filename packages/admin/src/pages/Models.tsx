@@ -470,11 +470,15 @@ function ProviderModal({
     setSaving(true);
     try {
       if (isEdit && group) {
+        // 只在用户实际改了地址时才提交 apiBase。
+        // 自定义提供商没有可推导的 addr（服务端 provider-classify 给空串），旧实现会提交 ""，
+        // 而服务端把空 apiBase 当作"换了主机"，于是把整组模型的 API Key 全部清空且无提示。
+        const originalBase = group.addr ? `https://${group.addr}` : "";
         const res = await api.updateProvider({
           groupKey: group.key,
           providerId: group.providerId,
           provider: form.provider,
-          apiBase: form.apiBase,
+          apiBase: form.apiBase === originalBase ? undefined : form.apiBase,
           apiKey: form.apiKey || undefined,
           addModels: pending,
           removeModelIds: Array.from(removed),

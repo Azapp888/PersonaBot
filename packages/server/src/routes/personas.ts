@@ -70,8 +70,25 @@ export async function personaRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/personas", { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = request.body as any;
-    if (!body?.name) return reply.code(400).send({ error: "bad_request", message: "name 必填" });
-    const persona = personaRepo.create(body);
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name) return reply.code(400).send({ error: "bad_request", message: "name 必填" });
+    if (name.length > 64) return reply.code(400).send({ error: "bad_request", message: "name 过长（上限 64 字符）" });
+    // 角色是后续提示词构建与前端渲染的输入：字段缺失会一路崩到 UI（白屏）与回复生成，
+    // 因此在入库前补齐结构，而不是让 null 落库。
+    const persona = personaRepo.create({
+      ...body,
+      name,
+      personality: {
+        traits: Array.isArray(body?.personality?.traits) ? body.personality.traits : [],
+        speakingStyle: typeof body?.personality?.speakingStyle === "string" ? body.personality.speakingStyle : "",
+        catchphrases: Array.isArray(body?.personality?.catchphrases) ? body.personality.catchphrases : [],
+        emotionalTendency:
+          typeof body?.personality?.emotionalTendency === "string" ? body.personality.emotionalTendency : "",
+        canPaint: body?.personality?.canPaint === true,
+      },
+      skills: Array.isArray(body?.skills) ? body.skills : [],
+      commands: Array.isArray(body?.commands) ? body.commands : [],
+    });
     auditFromRequest(request, "persona.create", persona.id, { name: persona.name });
     return persona;
   });

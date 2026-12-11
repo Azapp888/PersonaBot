@@ -15,6 +15,8 @@ import type { SetupStatus } from "@/lib/types";
 interface SetupContextValue {
   status: SetupStatus | null;
   loading: boolean;
+  /** 最近一次拉取失败的原因；null 表示没有错误。 */
+  error: string | null;
   refresh: () => Promise<SetupStatus | null>;
   /** 进入引导时固化 pending 状态（幂等），避免配好第一个模型就被判定为已完成。 */
   begin: () => Promise<SetupStatus | null>;
@@ -29,6 +31,7 @@ interface SetupContextValue {
 const SetupContext = createContext<SetupContextValue>({
   status: null,
   loading: true,
+  error: null,
   refresh: async () => null,
   begin: async () => null,
   complete: async () => {
@@ -48,14 +51,18 @@ export function SetupProvider({ children }: { children: ReactNode }) {
   const { username, ready } = useAuth();
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.setupStatus();
       setStatus(next);
+      setError(null);
       return next;
-    } catch {
-      setStatus(null);
+    } catch (err) {
+      // 保留上一次的 status：失败不应该被解释成"没有初始化"，
+      // 更不能让路由守卫因为 status 变 null 就放行未初始化的实例。
+      setError((err as Error).message || "无法读取初始化状态");
       return null;
     } finally {
       setLoading(false);
@@ -78,8 +85,10 @@ export function SetupProvider({ children }: { children: ReactNode }) {
     try {
       const next = await api.beginSetup();
       setStatus(next);
+      setError(null);
       return next;
-    } catch {
+    } catch (err) {
+      setError((err as Error).message || "无法进入初始化引导");
       return null;
     }
   }, []);
@@ -99,7 +108,7 @@ export function SetupProvider({ children }: { children: ReactNode }) {
   const patch = useCallback((next: SetupStatus) => setStatus(next), []);
 
   return (
-    <SetupContext.Provider value={{ status, loading, refresh, begin, complete, restart, patch }}>
+    <SetupContext.Provider value={{ status, loading, error, refresh, begin, complete, restart, patch }}>
       {children}
     </SetupContext.Provider>
   );

@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { getDb } from "../index";
 import { newId, now } from "../../utils/id";
-import { encryptSecret } from "../../utils/crypto";
+import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
 
 /**
  * 提供商级配置：把「名称 / API Base / API Key」从单个模型上抽出来独立存储。
@@ -46,6 +46,12 @@ export const providerRepo = {
   find(id: string): ProviderRecord | null {
     const row = this.db().prepare(`SELECT * FROM providers WHERE id = ?`).get(id);
     return row ? map(row) : null;
+  },
+  /** 取提供商已保存密钥的明文（供创建模型时继承；apiKey 字段本身是密文）。 */
+  decryptedApiKey(id: string): string | null {
+    const record = this.find(id);
+    if (!record?.apiKey) return null;
+    return tryDecryptSecret(record.apiKey, { providerId: id }) || null;
   },
   /** 按「提供商名称」查找最新一条配置。 */
   findByName(name: string): ProviderRecord | null {

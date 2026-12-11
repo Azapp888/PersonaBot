@@ -14,7 +14,8 @@ import type { ModelRecord } from "../types";
 /** 校验并归一化可选的 apiBase；非法时抛出带说明的错误。 */
 function normalizeApiBase(raw: unknown, label = "apiBase"): string | null {
   if (raw === undefined || raw === null || raw === "") return null;
-  return assertHttpUrl(String(raw), label);
+  // 这会带着已保存的密钥去请求：必须拒绝私网/环回地址（与 settings/search/painting 对齐）。
+  return assertHttpUrl(String(raw), label, { allowPrivate: false });
 }
 
 /** 把校验错误转成 400 响应；合法时返回 null。 */
@@ -277,7 +278,9 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
             modelId,
             apiKey:
               apiKey ??
-              (body.providerId ? providerRepo.find(body.providerId) : null)?.apiKey ??
+              // 注意：providers.apiKey 存的是密文，直接喂给 modelRepo.create 会被二次加密、
+              // 落库成"密文的密文"使该模型此后恒 401。这里统一取明文。
+              (body.providerId ? providerRepo.decryptedApiKey(body.providerId) : null) ??
               (apiBase ? modelRepo.findKeyByBase(apiBase) : null) ??
               modelRepo.findProviderKey(provider ?? "") ??
               null,

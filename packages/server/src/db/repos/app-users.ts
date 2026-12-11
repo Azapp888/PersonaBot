@@ -81,7 +81,29 @@ export const appUserRepo = {
     this.db().prepare(`UPDATE app_users SET ${sets.join(", ")} WHERE id = ?`).run(...values);
     return this.find(id);
   },
+  /**
+   * 删除外部用户，并级联清理该 userId 名下的全部数据。
+   *
+   * user_id == external_id，且这些表都没有外键：只删 app_users 一行会留下孤儿数据，
+   * 重建相同 externalId 的用户会直接继承前一个人的会话与「真实姓名」记忆。
+   */
   remove(id: string): void {
-    this.db().prepare(`DELETE FROM app_users WHERE id = ?`).run(id);
+    const user = this.find(id);
+    if (!user) return;
+    const db = this.db();
+    const tx = db.transaction((externalId: string) => {
+      for (const table of [
+        "conversations",
+        "conversation_context",
+        "user_profiles",
+        "memories",
+        "memory_files",
+        "user_identities",
+      ]) {
+        db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(externalId);
+      }
+      db.prepare(`DELETE FROM app_users WHERE id = ?`).run(id);
+    });
+    tx(user.externalId);
   },
 };

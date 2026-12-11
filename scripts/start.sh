@@ -15,6 +15,11 @@ if [ "$NODE_MAJOR" -lt 20 ]; then
   echo "[personabot] Node 版本过低 ($(node -v))，需要 >= 20" >&2
   exit 1
 fi
+if [ "$NODE_MAJOR" -ge 25 ]; then
+  echo "[personabot] Node 版本过新 ($(node -v))：better-sqlite3 尚无该版本预编译产物，安装会编译失败。" >&2
+  echo "[personabot] 请改用 Node 20 或 22。" >&2
+  exit 1
+fi
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "[personabot] 启用 corepack 提供的 pnpm..."
@@ -23,7 +28,7 @@ fi
 
 if [ ! -d node_modules ]; then
   echo "[personabot] 安装依赖..."
-  pnpm install
+  pnpm install --frozen-lockfile
 fi
 
 MODE="${1:-start}"

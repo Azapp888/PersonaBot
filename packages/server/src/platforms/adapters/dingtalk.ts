@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Bot, PlatformTarget } from "../../types";
 import { botRepo } from "../../db/repos/bots";
 import { fetchWithTimeout } from "../../utils/http";
+import { assertHttpUrl } from "../../utils/url";
 import { logger } from "../../logger";
 import { headerValue, splitMessage } from "../util";
 import type {
@@ -73,7 +74,11 @@ export class DingTalkAdapter implements PlatformAdapter {
     const sign = headerValue(headers, "sign");
     const timestamp = headerValue(headers, "timestamp");
     const secret = this.secret;
-    if (sign && timestamp && secret) {
+    // fail-closed：Client Secret 在平台元数据里是必填项，所以缺少签名头只能解释为伪造请求。
+    // 旧实现写成 `if (sign && timestamp && secret)`，攻击者不发这两个头即可整段跳过校验。
+    if (!secret) throw new Error("钉钉回调未配置 Client Secret，无法校验来源");
+    if (!sign || !timestamp) throw new Error("钉钉回调缺少签名头，拒绝处理");
+    {
       const expected = createHmac("sha256", secret)
         .update(`${timestamp}\n${secret}`)
         .digest("base64");
@@ -134,8 +139,19 @@ export class DingTalkAdapter implements PlatformAdapter {
   }
 
   private webhookFor(target: PlatformTarget, image = false): string | null {
-    if (!image && target.sessionWebhook) return target.sessionWebhook;
-    return this.bot.config.robotWebhook || target.sessionWebhook || null;
+    const candidate = image
+      ? this.bot.config.robotWebhook || target.sessionWebhook || null
+      : target.sessionWebhook || this.bot.config.robotWebhook || null;
+    if (!candidate) return null;
+    // sessionWebhook 来自回调体（未鉴权来源的输入前身）：出站前必须拒绝私网/环回地址，
+    // 否则伪造回调可让服务端向任意内网地址 POST Bot 回复内容。
+    try {
+      assertHttpUrl(candidate, "钉钉回信地址", { allowPrivate: false });
+    } catch (err) {
+      logger.warn({ botId: this.bot.id, reason: (err as Error).message }, "dingtalk webhook rejected");
+      return null;
+    }
+    return candidate;
   }
 
   async sendText(target: PlatformTarget, text: string, _options?: SendOptions): Promise<void> {

@@ -82,7 +82,12 @@ export function Layout({ children }: { children: ReactNode }) {
   const { username, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [dark, setDark] = useState(() => localStorage.getItem("pb_theme") === "dark");
+  const [dark, setDark] = useState(() => {
+    const saved = localStorage.getItem("pb_theme");
+    if (saved) return saved === "dark";
+    // 没手动设置过时跟随系统偏好，避免深色系统用户每次进来先闪一下白。
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  });
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {

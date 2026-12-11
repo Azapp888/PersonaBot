@@ -190,12 +190,14 @@ interface PresentedEvent {
  * 兼容历史日志：早期版本把完整 System Prompt / 对话原文 / 模型回复写进了 detail。
  * 读取时统一做一次脱敏，只保留长度，避免日志页继续成为读取全部聊天记录的旁路。
  */
-function redactEventDetail(raw: unknown): string | null {
+export function redactEventDetail(raw: unknown): string | null {
   if (typeof raw !== "string" || !raw) return typeof raw === "string" ? raw : null;
   try {
     return JSON.stringify(redactValue(JSON.parse(raw)), null, 2);
   } catch {
-    return raw;
+    // 非 JSON 的历史 detail 往往是早期版本写进去的聊天原文：
+    // 这里只保留长度，绝不原样返回，否则日志页仍然是读取全部对话的旁路。
+    return JSON.stringify({ detailChars: raw.length });
   }
 }
 
@@ -302,6 +304,7 @@ export async function logRoutes(app: FastifyInstance): Promise<void> {
       {
         exportedAt: exportedAt.toISOString(),
         count: items.length,
+        truncated: rows.length >= MAX_EXPORT,
         filter: describeFilter(filter),
         items,
       },
@@ -339,6 +342,7 @@ export async function logRoutes(app: FastifyInstance): Promise<void> {
       {
         exportedAt: exportedAt.toISOString(),
         count: items.length,
+        truncated: rows.length >= MAX_EXPORT,
         filter: describeEventFilter(filter),
         items,
       },

@@ -73,6 +73,7 @@ export async function buildConversationContext(
   persona: Persona,
   userId: string,
   userText: string,
+  dryRun = false,
 ): Promise<BuiltContext> {
   const settings = settingsService.get();
   const conv = conversationRepo.ensure(persona.id, userId);
@@ -82,7 +83,8 @@ export async function buildConversationContext(
   // 会话超时：先把上一会话的长期记忆点迁移到核心记忆，再开启新会话，避免记忆随缓存丢失
   let baseState = row?.state ?? emptyState();
   if (row && isSessionExpired(baseState, config.defaults.sessionTimeoutMinutes * 60_000)) {
-    if (baseState.longTermPoints.length) {
+    // 模拟（dryRun）不迁移长期记忆点：否则调试对话会把调试内容 pin 进真实用户的核心记忆。
+    if (baseState.longTermPoints.length && !dryRun) {
       const migrated = migrateSessionPoints(persona.id, userId, baseState.longTermPoints);
       if (migrated > 0) {
         logger.info(
@@ -95,7 +97,8 @@ export async function buildConversationContext(
   }
 
   const state = updateState(baseState, userText);
-  contextRepo.saveState(persona.id, userId, state);
+  // dryRun 只读：模拟对话不应改写真实用户的上下文状态机。
+  if (!dryRun) contextRepo.saveState(persona.id, userId, state);
 
   let summary = row?.summary ?? "";
   let summarizedUpto = row?.summarizedUpto ?? 0;
@@ -117,7 +120,8 @@ export async function buildConversationContext(
       if (next) {
         summary = next;
         summarizedUpto = olderEnd;
-        contextRepo.upsert({ personaId: persona.id, userId, summary, summarizedUpto, state });
+        // dryRun 下只把摘要用于本次回复，不落库（否则调试内容会污染真实摘要）。
+        if (!dryRun) contextRepo.upsert({ personaId: persona.id, userId, summary, summarizedUpto, state });
         logger.debug({ personaId: persona.id, userId, length: next.length }, "context summarized");
       } else {
         logger.warn({ personaId: persona.id, userId }, "context summary returned empty, will retry next turn");

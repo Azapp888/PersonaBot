@@ -136,8 +136,8 @@ export async function generateReply(
     return searchProviderRepo.listEnabled()[0] ?? null;
   })();
 
-  // 滑动窗口 + 滚动摘要 + 状态机（每次请求都按最新用户输入更新）
-  const context = await buildConversationContext(persona, userId, userText);
+  // 滑动窗口 + 滚动摘要 + 状态机（每次请求都按最新用户输入更新；dryRun 时只读不写）
+  const context = await buildConversationContext(persona, userId, userText, opts.dryRun === true);
 
   // 按当前话题检索相关记忆，避免全量注入
   const query = [userText, context.state.pendingSubjects.join(" ")].filter(Boolean).join(" ");

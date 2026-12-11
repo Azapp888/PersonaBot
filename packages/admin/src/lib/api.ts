@@ -49,6 +49,25 @@ export class ApiError extends Error {
   }
 }
 
+/** 下载导出文件（两个导出端点共用；不再各自复制一遍，也不能绕开 401 处理）。 */
+async function downloadFile(url: string, filename: string, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(url, { credentials: "include", signal: withTimeout(signal) });
+  if (res.status === 401) {
+    notifyUnauthorized();
+    throw new ApiError(401, "未登录或会话已过期");
+  }
+  if (!res.ok) throw new ApiError(res.status, "导出失败");
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
 function toQuery(params: object): string {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
@@ -57,7 +76,21 @@ function toQuery(params: object): string {
   return qs.toString();
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** 统一请求超时：避免后端不可达时页面永远停在 loading。 */
+const REQUEST_TIMEOUT_MS = 20000;
+
+/** 会话失效时统一通知（AuthProvider 监听后清空用户名并回到登录页）。 */
+function notifyUnauthorized(): void {
+  window.dispatchEvent(new Event("pb:unauthorized"));
+}
+
+/** 把调用方的取消信号与超时信号合并（任一方触发都会中断请求）。 */
+function withTimeout(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   // 只使用 httpOnly cookie 会话：JWT 不再写入 localStorage，避免任意 XSS 直接取走整串凭据。
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -67,10 +100,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers,
     credentials: "include",
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: withTimeout(signal),
   });
 
   if (res.status === 401) {
-    window.dispatchEvent(new Event("pb:unauthorized"));
+    notifyUnauthorized();
     throw new ApiError(401, "未登录或会话已过期");
   }
 
@@ -115,40 +149,14 @@ export const api = {
   // logs
   logs: (params: LogFilterParams & { limit?: number; offset?: number }) =>
     request<LogPage>("GET", `/api/logs?${toQuery(params)}`),
-  exportLogs: async (format: "json" | "md", params: LogFilterParams) => {
-    const res = await fetch(`/api/logs/export?${toQuery({ ...params, format })}`, {
-      credentials: "include",
-    });
-    if (!res.ok) throw new ApiError(res.status, "导出失败");
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `personabot-logs.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  },
+  exportLogs: (format: "json" | "md", params: LogFilterParams) =>
+    downloadFile(`/api/logs/export?${toQuery({ ...params, format })}`, `personabot-logs.${format}`),
   logUsers: (personaId?: string) =>
     request<{ users: string[] }>("GET", `/api/logs/users?${toQuery({ personaId })}`),
   eventLogs: (params: EventLogFilterParams & { limit?: number; offset?: number }) =>
     request<SystemLogPage>("GET", `/api/logs/events?${toQuery(params)}`),
-  exportEventLogs: async (format: "json" | "md", params: EventLogFilterParams) => {
-    const res = await fetch(`/api/logs/events/export?${toQuery({ ...params, format })}`, {
-      credentials: "include",
-    });
-    if (!res.ok) throw new ApiError(res.status, "导出失败");
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `personabot-events.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  },
+  exportEventLogs: (format: "json" | "md", params: EventLogFilterParams) =>
+    downloadFile(`/api/logs/events/export?${toQuery({ ...params, format })}`, `personabot-events.${format}`),
 
   // conversations
   conversations: (params: { personaId?: string; userId?: string } = {}) =>

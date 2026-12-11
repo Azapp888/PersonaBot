@@ -121,7 +121,8 @@ async function fetchRemoteCommit(
   const headers: Record<string, string> = { "User-Agent": "PersonaBot", Accept: "application/vnd.github+json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetchWithTimeout(
-    `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/commits/${branch}`,
+    // branch 来自后台设置：作为路径段必须编码，避免 ../ 或 ? 改变请求目标。
+    `https://api.github.com/repos/${parsed.owner}/${parsed.repo}/commits/${encodeURIComponent(branch)}`,
     { headers, timeoutMs },
   );
   if (!res.ok) throw new Error(`GitHub API ${res.status}`);
@@ -141,6 +142,30 @@ export async function checkUpdate(): Promise<UpdateInfo> {
   const token: string | undefined = settings.githubToken || undefined;
   const root = repoRoot();
   const mode = detectDeployMode();
+
+  try {
+    // 两套部署方式用同一份设置，校验也必须一致（旧实现只在 git 分支里校验）。
+    assertSafeBranch(branch);
+  } catch (err) {
+    return {
+      available: false,
+      ok: false,
+      mode,
+      repoRoot: root,
+      repoUrl: configuredRepoUrl,
+      branch,
+      currentCommit: null,
+      currentCommitDate: null,
+      remoteCommit: null,
+      remoteCommitDate: null,
+      behind: 0,
+      ahead: 0,
+      remoteMessage: null,
+      message: (err as Error).message,
+      guidance: mode === "docker" ? DOCKER_GUIDANCE : null,
+      canAutoUpdate: false,
+    };
+  }
 
   const base: UpdateInfo = {
     available: false,
@@ -211,7 +236,8 @@ export async function checkUpdate(): Promise<UpdateInfo> {
 
 /** branch 由后台设置写入，拼进 git 命令前必须校验，防命令注入。 */
 function assertSafeBranch(branch: string): void {
-  if (!/^[A-Za-z0-9._\/-]+$/.test(branch)) {
+  // 禁止以 "-" 开头：否则可被当作 git 选项（当前靠"凑不出合法选项"侥幸安全）。
+  if (!/^(?!-)[A-Za-z0-9._\/-]+$/.test(branch)) {
     throw new Error(`非法的分支名：${branch}`);
   }
 }
@@ -352,6 +378,12 @@ export async function applyUpdate(): Promise<UpdateResult> {
     return { ok: false, mode, steps, message: `拉取代码失败：${pullRes.stderr || pullRes.stdout}`, previousCommit, newCommit: previousCommit, restartRequired: false, guidance: null };
   }
 
+  // 拉取成功后代码已经是新提交：后续失败分支必须报告真实 HEAD，
+  // 否则 UI 显示的提交号与会话里跑的代码不一致（旧实现直接写 previousCommit）。
+  const headRes = await run("git rev-parse HEAD", root, 10000);
+  const pulledCommit = headRes.ok ? headRes.stdout : previousCommit;
+  const rollbackHint = `代码已更新到 ${pulledCommit?.slice(0, 8)}。如需回滚：git reset --hard ${previousCommit ?? "<原提交>"}`;
+
   // 供应链风险：`git pull` 拉下来的依赖与构建脚本会在同一进程权限下执行。
   // 因此这里用 `--ignore-scripts` 关闭依赖的 postinstall（一次性供应链 RCE 的主要入口），
   // 并只构建本项目自身的 TypeScript / Vite 产物。需要原生模块时请在宿主机手动安装。
@@ -362,13 +394,13 @@ export async function applyUpdate(): Promise<UpdateResult> {
     output: installRes.stdout + (installRes.stderr ? `\n${installRes.stderr}` : ""),
   });
   if (!installRes.ok) {
-    return { ok: false, mode, steps, message: "依赖安装失败，代码已更新但需手动处理。", previousCommit, newCommit: previousCommit, restartRequired: true, guidance: null };
+    return { ok: false, mode, steps, message: `依赖安装失败。${rollbackHint}`, previousCommit, newCommit: pulledCommit, restartRequired: true, guidance: rollbackHint };
   }
 
   const buildRes = await run("pnpm build", root, 300000);
   steps.push({ name: "构建", ok: buildRes.ok, output: buildRes.stdout + (buildRes.stderr ? `\n${buildRes.stderr}` : "") });
   if (!buildRes.ok) {
-    return { ok: false, mode, steps, message: "构建失败，代码已更新但需手动处理。", previousCommit, newCommit: previousCommit, restartRequired: true, guidance: null };
+    return { ok: false, mode, steps, message: `构建失败。${rollbackHint}`, previousCommit, newCommit: pulledCommit, restartRequired: true, guidance: rollbackHint };
   }
 
   const newRes = await run("git rev-parse HEAD", root, 10000);

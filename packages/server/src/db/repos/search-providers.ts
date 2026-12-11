@@ -66,10 +66,14 @@ export const searchProviderRepo = {
   update(id: string, input: Partial<SearchProviderInput>): SearchProvider | null {
     const current = this.find(id);
     if (!current) return null;
+    // 语义：undefined/null = 不修改；"" = 显式清除（写 NULL）。
+    // 旧实现把 "" 也当"不修改"，导致填错的密钥永远无法清除，只能删整条提供商重建。
     const nextKey =
-      input.apiKey !== undefined && input.apiKey !== null && input.apiKey !== ""
-        ? encryptSecret(input.apiKey)
-        : current.apiKey;
+      input.apiKey === undefined || input.apiKey === null
+        ? current.apiKey
+        : input.apiKey === ""
+          ? null
+          : encryptSecret(input.apiKey);
     this.db()
       .prepare(
         `UPDATE search_providers SET api_base = ?, model = ?, api_key = ?, enabled = ?, updated_at = ? WHERE id = ?`,

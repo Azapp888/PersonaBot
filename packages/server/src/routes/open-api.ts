@@ -18,6 +18,22 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
   /** 开放 API 单条消息长度上限：与非流式端点保持一致，避免持 key 方用超长输入放大成本。 */
   const MAX_MESSAGE_CHARS = 4000;
 
+  /**
+   * 外部用户是否仍被允许调用。
+   * 停用外部用户（app_users.enabled=false）是管理员唯一能"封号"的手段，
+   * 旧实现只校验角色启用状态，导致停用后 Key 仍可无限调用模型。
+   */
+  function userDisabledError(
+    client: { userId: string },
+    reply: { code: (n: number) => { send: (body: unknown) => unknown } },
+  ): unknown | null {
+    const user = appUserRepo.findByExternalId(client.userId);
+    if (user && user.enabled === false) {
+      return reply.code(403).send({ error: "forbidden", message: "该用户已被停用，请联系管理员" });
+    }
+    return null;
+  }
+
   /** 当前密钥的绑定信息，便于接入方自检配置。 */
   app.get("/api/v1/me", auth, async (request) => {
     const client = request.apiClient!;
@@ -64,6 +80,8 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
     if (!persona.enabled) {
       return reply.code(403).send({ error: "forbidden", message: "绑定的角色已被停用，请在管理后台启用后再试" });
     }
+    const disabled = userDisabledError(client, reply);
+    if (disabled) return disabled;
 
     try {
       const result = await generateReply(persona, client.userId, message);
@@ -98,6 +116,8 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
     if (!persona.enabled) {
       return reply.code(403).send({ error: "forbidden", message: "绑定的角色已被停用，请在管理后台启用后再试" });
     }
+    const disabled = userDisabledError(client, reply);
+    if (disabled) return disabled;
 
     // hijack 之后 onSend 钩子不再执行，安全响应头必须在这里手动补齐
     reply.raw.writeHead(200, {

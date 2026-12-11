@@ -7,3 +7,8 @@ logs
 .git
 .env
 *.log
+branches
+.agent-teams
+docs
+*.zip
+*.tar.gz

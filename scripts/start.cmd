@@ -16,6 +16,11 @@ if %NODE_MAJOR% LSS 20 (
   node -v
   exit /b 1
 )
+if %NODE_MAJOR% GEQ 25 (
+  echo [personabot] Node too new, better-sqlite3 has no prebuilt binary for it. Use Node 20 or 22.
+  node -v
+  exit /b 1
+)
 
 where pnpm >nul 2>nul
 if errorlevel 1 (

@@ -99,6 +99,11 @@ export class FeishuAdapter implements PlatformAdapter {
     }
     const expected = this.bot.config.verificationToken;
     const incoming = payload?.header?.token ?? payload?.token;
+    // fail-closed：Encrypt Key 存在时，解密成功本身即是来源证明；
+    // 两者都没配置等于回调完全开放（任何人都能伪造消息进管道），因此直接拒绝。
+    if (!expected && !this.bot.config.encryptKey) {
+      throw new Error("飞书回调未配置 Verification Token 或 Encrypt Key，拒绝处理（请在 Bot 配置中填写其中一项）");
+    }
     if (expected && incoming !== expected) {
       throw new Error("飞书 Verification Token 不匹配");
     }

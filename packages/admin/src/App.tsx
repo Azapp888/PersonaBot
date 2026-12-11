@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Outlet, Route, Routes } from "react-router-dom
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { SetupProvider, useSetup } from "@/lib/setup";
 import { ToastProvider } from "@/components/ui/toast";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Layout } from "@/components/Layout";
 import { LoginPage } from "@/pages/Login";
 
@@ -31,22 +32,44 @@ function ScreenLoading() {
   return <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">加载中...</div>;
 }
 
+/** 初始化状态读取失败时的兜底页：给出原因与重试，而不是直接放行。 */
+function SetupUnavailable({ message }: { message: string }) {
+  return (
+    <div className="mx-auto mt-16 max-w-lg border border-rule bg-panel p-6">
+      <h2 className="font-display text-[16px] font-medium uppercase tracking-[0.06em] text-ink">无法读取初始化状态</h2>
+      <p className="mt-2 text-[13px] leading-relaxed text-muted">{message}</p>
+      <p className="mt-2 text-[12.5px] leading-relaxed text-muted">
+        为避免在未完成初始化的实例上进入后台，这里不会自动放行。请确认服务端可访问后刷新页面。
+      </p>
+      <button
+        className="mt-4 border border-rule px-3 py-1.5 font-mono text-[12px] uppercase tracking-[0.06em] text-ink hover:bg-ink/[0.05]"
+        onClick={() => window.location.reload()}
+      >
+        刷新页面
+      </button>
+    </div>
+  );
+}
+
 /**
- * 后台主体：未完成初始化引导时统一重定向到 /setup，
- * 避免用户面对一堆空页面自己摸索（状态拉取失败时放行，不让人卡死）。
+ * 后台主体：未完成初始化引导时统一重定向到 /setup。
+ * 状态读取失败（没有 status 但有 error）时显示错误页：放行会让未初始化的实例裸奔。
  */
 function Protected() {
   const { username, ready } = useAuth();
-  const { status, loading } = useSetup();
+  const { status, loading, error } = useSetup();
   if (!ready) return <ScreenLoading />;
   if (!username) return <Navigate to="/login" replace />;
   if (loading) return <ScreenLoading />;
+  if (!status && error) return <SetupUnavailable message={error} />;
   if (status && !status.initialized) return <Navigate to="/setup" replace />;
   return (
     <Layout>
-      <Suspense fallback={<PageFallback />}>
-        <Outlet />
-      </Suspense>
+      <ErrorBoundary>
+        <Suspense fallback={<PageFallback />}>
+          <Outlet />
+        </Suspense>
+      </ErrorBoundary>
     </Layout>
   );
 }
@@ -54,15 +77,18 @@ function Protected() {
 /** 引导页自带完整布局（不套侧边栏）；已完成则回后台，未登录则先登录。 */
 function SetupRoute() {
   const { username, ready } = useAuth();
-  const { status, loading } = useSetup();
+  const { status, loading, error } = useSetup();
   if (!ready) return <ScreenLoading />;
   if (!username) return <Navigate to="/login" replace />;
   if (loading) return <ScreenLoading />;
+  if (!status && error) return <SetupUnavailable message={error} />;
   if (status?.initialized) return <Navigate to="/" replace />;
   return (
-    <Suspense fallback={<ScreenLoading />}>
-      <SetupPage />
-    </Suspense>
+    <ErrorBoundary>
+      <Suspense fallback={<ScreenLoading />}>
+        <SetupPage />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 

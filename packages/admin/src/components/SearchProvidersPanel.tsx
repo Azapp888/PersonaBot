@@ -176,6 +176,7 @@ function SearchProviderModal({
   const [apiBase, setApiBase] = useState("");
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -196,6 +197,7 @@ function SearchProviderModal({
       setEnabled(true);
     }
     setApiKey("");
+    setClearKey(false);
   }, [open, provider, presets]);
 
   const pickVendor = (next: string) => {
@@ -210,7 +212,8 @@ function SearchProviderModal({
     try {
       if (isEdit && provider) {
         await api.updateSearchProvider(provider.id, {
-          apiKey: apiKey || undefined,
+          // 空串 = 显式清除（服务端把 "" 解释为清空密钥）；留空且未勾选 = 不修改
+          apiKey: clearKey ? "" : apiKey || undefined,
           apiBase: apiBase || null,
           model: model || null,
           enabled,
@@ -276,7 +279,14 @@ function SearchProviderModal({
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder={preset?.keyHint ?? "API Key"}
+            disabled={clearKey}
           />
+          {isEdit && provider?.apiKeySet && (
+            <label className="mt-2 flex items-center gap-2 text-[12.5px] text-muted">
+              <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} />
+              清除已保存的密钥（保存后该提供商将不可用，需重新填写）
+            </label>
+          )}
         </div>
         <div>
           <Label>API Base</Label>

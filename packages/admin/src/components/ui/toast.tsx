@@ -23,7 +23,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const push = useCallback((message: string, type: Toast["type"] = "info") => {
     const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev, { id, message, type }]);
+    // 最多保留 5 条：批量失败时不会堆出一长串彼此遮挡的提示。
+    setToasts((prev) => [...prev, { id, message, type }].slice(-5));
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3500);
   }, []);
 

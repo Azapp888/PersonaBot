@@ -43,10 +43,17 @@ export interface FileContextResult {
   skipped: { name: string; reason: string }[];
 }
 
-function fileNameOf(att: QQAttachment, index: number): string {
+export function fileNameOf(att: QQAttachment, index: number): string {
   if (att.filename && att.filename.trim()) return att.filename.trim();
-  const fromUrl = att.url ? decodeURIComponent(att.url.split("?")[0].split("/").pop() ?? "") : "";
-  return fromUrl || `附件${index + 1}`;
+  const tail = att.url ? att.url.split("?")[0].split("/").pop() ?? "" : "";
+  if (!tail) return `附件${index + 1}`;
+  try {
+    return decodeURIComponent(tail) || `附件${index + 1}`;
+  } catch {
+    // 文件名里出现裸 % 或截断的转义序列时 decodeURIComponent 会抛 URIError：
+    // 这里退回原始尾段，避免整条消息的处理被一个畸形文件名带崩。
+    return tail;
+  }
 }
 
 function isTextLike(att: QQAttachment, name: string): boolean {
@@ -68,7 +75,7 @@ function looksBinary(buf: Buffer): boolean {
 }
 
 /** IPv4 是否落在私网/环回/链路本地等保留段。 */
-function isPrivateIPv4(host: string): boolean {
+export function isPrivateIPv4(host: string): boolean {
   const parts = host.split(".").map(Number);
   if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return false;
   const [a, b] = parts;
@@ -83,17 +90,19 @@ function isPrivateIPv4(host: string): boolean {
   );
 }
 
-function isPrivateIPv6(host: string): boolean {
+export function isPrivateIPv6(host: string): boolean {
   const h = host.toLowerCase();
+  // IPv4-mapped（::ffff:a.b.c.d）必须按 IPv4 规则判定，否则可绕过：
+  // 旧实现只映射了 127./10./192.168. 三段，漏掉链路本地（169.254.x，含云元数据）、
+  // 172.16-31.x 与 CGNAT（100.64-127.x）。
+  const mapped = h.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mapped) return isPrivateIPv4(mapped[1]);
   return (
     h === "::" ||
     h === "::1" ||
     h.startsWith("fe80") || // 链路本地
     h.startsWith("fc") ||
-    h.startsWith("fd") || // ULA fc00::/7
-    h.startsWith("::ffff:127.") ||
-    h.startsWith("::ffff:10.") ||
-    h.startsWith("::ffff:192.168.")
+    h.startsWith("fd") // ULA fc00::/7
   );
 }
 
@@ -140,6 +149,29 @@ async function assertPublicHttpUrl(raw: string): Promise<void> {
   }
 }
 
+/** 允许的最大重定向跳数（每一跳都要重新做公网地址校验）。 */
+const MAX_REDIRECTS = 2;
+
+/**
+ * 带公网校验的下载：手动处理 3xx，对每一跳的目标重新跑 assertPublicHttpUrl。
+ * 旧实现只校验首跳就对 fetch 放行（默认跟随重定向），302 到内网即可绕过校验。
+ */
+async function fetchPublic(url: string, init: { timeoutMs: number; headers?: Record<string, string> }): Promise<Response> {
+  let target = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertPublicHttpUrl(target);
+    const res = await fetchWithTimeout(target, { ...init, redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) throw new Error("下载地址重定向缺少 Location");
+      target = new URL(location, target).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error("下载地址重定向次数过多");
+}
+
 /** 下载图片并转为 data:URL（base64），供多模态模型读取。 */
 export async function downloadImageAsDataUrl(
   url: string,
@@ -148,8 +180,7 @@ export async function downloadImageAsDataUrl(
 ): Promise<{ dataUrl: string; mediaType: SupportedImageMime }> {
   const target = normalizeMediaUrl(url);
   if (!target) throw new Error("缺少下载地址");
-  await assertPublicHttpUrl(target);
-  const res = await fetchWithTimeout(target, { timeoutMs: 15000, headers });
+  const res = await fetchPublic(target, { timeoutMs: 15000, headers });
   if (!res.ok) throw new Error(`下载失败 ${res.status}`);
   const lenHeader = Number(res.headers.get("content-length") ?? "0");
   if (lenHeader && lenHeader > maxBytes) throw new Error(`图片过大（${Math.round(lenHeader / 1024)}KB）`);
@@ -193,8 +224,7 @@ export async function buildImageParts(
 async function download(url: string, maxBytes: number, headers?: Record<string, string>): Promise<Buffer> {
   const target = normalizeMediaUrl(url);
   if (!target) throw new Error("缺少下载地址");
-  await assertPublicHttpUrl(target);
-  const res = await fetchWithTimeout(target, { timeoutMs: 15000, headers });
+  const res = await fetchPublic(target, { timeoutMs: 15000, headers });
   if (!res.ok) throw new Error(`下载失败 ${res.status}`);
   const lenHeader = Number(res.headers.get("content-length") ?? "0");
   if (lenHeader && lenHeader > maxBytes) throw new Error(`文件过大（${Math.round(lenHeader / 1024)}KB）`);

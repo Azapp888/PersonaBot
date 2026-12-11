@@ -8,7 +8,9 @@ export default defineConfig({
     alias: { "@": resolve(__dirname, "src") },
   },
   server: {
-    host: "0.0.0.0",
+    // 默认只监听本机：0.0.0.0 会把无鉴权加固的开发态后台暴露到局域网。
+    // 需要局域网/容器访问时用 `pnpm dev --host` 临时覆盖。
+    host: "127.0.0.1",
     port: 5173,
     allowedHosts: [".monkeycode-ai.online"],
     proxy: {

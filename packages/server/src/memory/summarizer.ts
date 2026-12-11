@@ -19,15 +19,23 @@ async function summarize(persona: Persona, systemPrompt: string, userContent: st
   return result.content.trim();
 }
 
+/** 单次摘要输入的硬上限：条数与总字符数都要卡住，否则用户刷屏即可放大成本并触发上游 413。 */
+const TRANSCRIPT_MAX_ROWS = 400;
+const TRANSCRIPT_MAX_CHARS = 24000;
+
 function transcript(personaId: string, userId: string, since: number, until: number): string {
   const rows = logRepo.allMessagesBetween(personaId, userId, since, until);
   if (!rows.length) return "";
-  return rows
+  const limited = rows.length > TRANSCRIPT_MAX_ROWS ? rows.slice(-TRANSCRIPT_MAX_ROWS) : rows;
+  const text = limited
     .map((r: any) => {
       const who = r.direction === "in" ? "用户" : "角色";
       return `[${formatDate(r.created_at)}] ${who}: ${r.content}`;
     })
     .join("\n");
+  if (text.length <= TRANSCRIPT_MAX_CHARS) return text;
+  // 截断时保留最近的部分（当天的后半段通常更完整地反映当前关系状态），并显式标注被截断。
+  return `（以下记录过长，仅保留最近部分）\n${text.slice(-TRANSCRIPT_MAX_CHARS)}`;
 }
 
 const DAILY_SYSTEM = `你是一个记忆整理助手。请把给定的一天聊天记录整理成一份清晰、客观、信息密度高的日记忆。
