@@ -10,7 +10,7 @@ import { settingsService } from "../settings/service";
 import { logger } from "../logger";
 import { capabilitiesFor } from "./capabilities";
 
-const DEFAULT_BASES: Record<string, string> = {
+export const DEFAULT_BASES: Record<string, string> = {
   openai: "https://api.openai.com/v1",
   deepseek: "https://api.deepseek.com/v1",
   anthropic: "https://api.anthropic.com",
@@ -29,6 +29,8 @@ const DEFAULT_BASES: Record<string, string> = {
   xai: "https://api.x.ai/v1",
   openrouter: "https://openrouter.ai/api/v1",
   siliconflow: "https://api.siliconflow.cn/v1",
+  // opencode Zen（OpenAI 兼容聚合网关）
+  opencode: "https://opencode.ai/zen/v1",
 };
 
 /** 火山引擎方舟（豆包）的模型命名/端点特征，用于自动识别微信/兼容网关。 */
@@ -42,12 +44,14 @@ export function createProviderFromModel(model: ModelRecord): LLMProvider {
   const apiKey = modelRepo.decryptedKey(model);
   const apiBase = model.apiBase || DEFAULT_BASES[model.provider] || DEFAULT_BASES.openai;
   const capabilities = capabilitiesFor(model);
+  // 提供商级自定义请求头：随每个分支一起下传，三条请求路径（chat / stream / tools）共用。
+  const headers = model.headers ?? undefined;
 
   switch (model.provider) {
     case "mock":
       return new MockProvider();
     case "anthropic":
-      return new AnthropicProvider({ apiKey, apiBase, model: model.modelId, capabilities });
+      return new AnthropicProvider({ apiKey, apiBase, model: model.modelId, capabilities, headers });
     case "deepseek":
       return new OpenAICompatibleProvider({
         apiKey,
@@ -56,6 +60,7 @@ export function createProviderFromModel(model: ModelRecord): LLMProvider {
         name: "deepseek",
         cacheStyle: "deepseek",
         capabilities,
+        headers,
       });
     case "volcengine":
       return new OpenAICompatibleProvider({
@@ -65,11 +70,12 @@ export function createProviderFromModel(model: ModelRecord): LLMProvider {
         name: "volcengine",
         cacheStyle: "volcengine",
         capabilities,
+        headers,
       });
     case "google":
       // 允许把 Gemini 切成 OpenAI 兼容端点；否则走原生 generateContent。
       if (/\/openai\/?$/i.test(apiBase)) {
-        return new OpenAICompatibleProvider({ apiKey, apiBase, model: model.modelId, name: "google", cacheStyle: "openai", capabilities });
+        return new OpenAICompatibleProvider({ apiKey, apiBase, model: model.modelId, name: "google", cacheStyle: "openai", capabilities, headers });
       }
       return new GoogleProvider({ apiKey, apiBase, model: model.modelId, capabilities });
     case "dashscope":
@@ -80,6 +86,7 @@ export function createProviderFromModel(model: ModelRecord): LLMProvider {
         name: "dashscope",
         cacheStyle: "openai",
         capabilities,
+        headers,
       });
     case "openai":
     case "custom":
@@ -92,6 +99,7 @@ export function createProviderFromModel(model: ModelRecord): LLMProvider {
         name: model.provider,
         cacheStyle: isVolcengine(model) ? "volcengine" : "openai",
         capabilities,
+        headers,
       });
   }
 }

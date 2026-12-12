@@ -3,9 +3,9 @@ import type { ChatMessage, MemoryKind, Persona } from "../types";
 import { logRepo } from "../db/repos/logs";
 import { memoryRepo } from "../db/repos/memories";
 import { settingsService } from "../settings/service";
-import { timeContextLine } from "../utils/clock";
+import { timeContextLine, formatDateIn, startOfDayIn, endOfDayIn } from "../utils/clock";
 import { logger } from "../logger";
-import { formatDate, addDays } from "../utils/id";
+import { addDays } from "../utils/id";
 import { truncate } from "../utils/json";
 
 async function summarize(persona: Persona, systemPrompt: string, userContent: string): Promise<string> {
@@ -23,14 +23,16 @@ async function summarize(persona: Persona, systemPrompt: string, userContent: st
 const TRANSCRIPT_MAX_ROWS = 400;
 const TRANSCRIPT_MAX_CHARS = 24000;
 
-function transcript(personaId: string, userId: string, since: number, until: number): string {
+function transcript(personaId: string, userId: string, since: number, until: number, tz?: string): string {
   const rows = logRepo.allMessagesBetween(personaId, userId, since, until);
   if (!rows.length) return "";
   const limited = rows.length > TRANSCRIPT_MAX_ROWS ? rows.slice(-TRANSCRIPT_MAX_ROWS) : rows;
+  const zone = tz ?? settingsService.get().timezone;
   const text = limited
     .map((r: any) => {
       const who = r.direction === "in" ? "用户" : "角色";
-      return `[${formatDate(r.created_at)}] ${who}: ${r.content}`;
+      // B-03：逐条时间戳也按 settings.timezone 渲染，避免同一次总结里出现两种日历
+      return `[${formatDateIn(zone, r.created_at)}] ${who}: ${r.content}`;
     })
     .join("\n");
   if (text.length <= TRANSCRIPT_MAX_CHARS) return text;
@@ -134,13 +136,15 @@ async function extractFacts(persona: Persona, transcript: string, sourceDate: st
 }
 
 export async function generateDailyMemory(persona: Persona, userId: string, date: Date = addDays(new Date(), -1)): Promise<string | null> {
-  const since = new Date(date);
-  since.setHours(0, 0, 0, 0);
-  const until = new Date(since);
-  until.setDate(until.getDate() + 1);
-  const text = transcript(persona.id, userId, since.getTime(), until.getTime());
+  // B-03：日窗口与 sourceDate 都按 settings.timezone 计算。
+  // 旧实现用 `setHours(0,0,0,0)`（进程本地时区）+ `formatDate`（同样进程时区），
+  // 改时区不重启就会出现「窗口按旧时区、报时按新时区」的错位。
+  const tz = settingsService.get().timezone;
+  const since = startOfDayIn(tz, date.getTime());
+  const until = endOfDayIn(tz, date.getTime());
+  const text = transcript(persona.id, userId, since, until);
   if (!text) return null;
-  const sourceDate = formatDate(date);
+  const sourceDate = formatDateIn(tz, date.getTime());
   let content: string;
   try {
     content = await summarize(persona, DAILY_SYSTEM, `日期：${sourceDate}\n\n聊天记录：\n${text}`);
@@ -173,11 +177,16 @@ export async function generateDailyMemory(persona: Persona, userId: string, date
 }
 
 export async function generateThreeDayMemory(persona: Persona, userId: string, endDate: Date = new Date()): Promise<string | null> {
-  const since = addDays(endDate, -3).getTime();
+  const tz = settingsService.get().timezone;
+  // B-03：窗口边界按 settings.timezone 计算，与提示词报时同一来源
+  const since = startOfDayIn(tz, addDays(endDate, -3).getTime());
   const dailies = memoryRepo.listByTypeSince(persona.id, userId, "daily", since);
   if (dailies.length < 1) return null;
   const text = dailies.map((m) => `## ${m.sourceDate}\n${m.content}`).join("\n\n");
-  const sourceDate = `${formatDate(addDays(endDate, -2))} ~ ${formatDate(endDate)}`;
+  // B-02：主键改用「区间结束日」这个稳定键。
+  // 旧实现把 `2026-12-10 ~ 2026-12-12` 当 source_date，每一天都会生成一条新行；
+  // 现在同一天重跑只会覆盖同一行。旧区间串行保留不迁移，读路径照常能读。
+  const sourceDate = formatDateIn(tz, endDate.getTime());
   let content: string;
   try {
     content = await summarize(persona, THREE_DAY_SYSTEM, text);
@@ -189,14 +198,16 @@ export async function generateThreeDayMemory(persona: Persona, userId: string, e
 }
 
 export async function generateBiweeklyMemory(persona: Persona, userId: string, endDate: Date = new Date()): Promise<string | null> {
-  const since = addDays(endDate, -14).getTime();
-  const items = [
-    ...memoryRepo.listByTypeSince(persona.id, userId, "daily", since),
-    ...memoryRepo.listByTypeSince(persona.id, userId, "three_day", since),
-  ];
+  const tz = settingsService.get().timezone;
+  const since = startOfDayIn(tz, addDays(endDate, -14).getTime());
+  // B-02：不再把 daily 与 three_day 两批一起喂给模型（three_day 本身就是 daily 的汇总，
+  // 同一天内容会被计两次、白烧 token，也让模型把同一件事写两遍）。
+  // 规则：有 three_day 就只用 three_day（它已覆盖 daily），没有才退回 daily。
+  const threeDays = memoryRepo.listByTypeSince(persona.id, userId, "three_day", since);
+  const items = threeDays.length ? threeDays : memoryRepo.listByTypeSince(persona.id, userId, "daily", since);
   if (!items.length) return null;
   const text = items.map((m) => `## ${m.sourceDate}\n${m.content}`).join("\n\n");
-  const sourceDate = `${formatDate(addDays(endDate, -13))} ~ ${formatDate(endDate)}`;
+  const sourceDate = formatDateIn(tz, endDate.getTime());
   let content: string;
   try {
     content = await summarize(persona, BIWEEKLY_SYSTEM, text);
@@ -207,11 +218,19 @@ export async function generateBiweeklyMemory(persona: Persona, userId: string, e
   return content;
 }
 
+/** 月记忆的时间窗（天）。旧实现完全不设窗，等于把所有历史双周记忆全量加载。 */
+const MONTHLY_WINDOW_DAYS = 30;
+
 export async function generateMonthlyMemory(persona: Persona, userId: string, endDate: Date = new Date()): Promise<string | null> {
-  const items = memoryRepo.listByPersona(persona.id).filter((m) => m.userId === userId && m.type === "biweekly");
+  const tz = settingsService.get().timezone;
+  // B-02：补上明确时间窗（默认最近 30 天），避免"月记忆"实际是"全史记忆"
+  const since = startOfDayIn(tz, addDays(endDate, -MONTHLY_WINDOW_DAYS).getTime());
+  const items = memoryRepo
+    .listByTypeSince(persona.id, userId, "biweekly", since)
+    .filter((m) => m.userId === userId);
   if (!items.length) return null;
   const text = items.map((m) => `## ${m.sourceDate}\n${m.content}`).join("\n\n");
-  const sourceDate = formatDate(endDate);
+  const sourceDate = formatDateIn(tz, endDate.getTime());
   let content: string;
   try {
     content = await summarize(persona, MONTHLY_SYSTEM, text);

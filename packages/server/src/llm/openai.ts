@@ -10,6 +10,7 @@ import { LLMError, normalizeUsage, type LLMProvider } from "./provider";
 import { toOpenAIPart } from "./multimodal";
 import { fetchWithTimeout } from "../utils/http";
 import { extractSseEvents, sseData, type StreamChunk } from "./stream";
+import { mergeHeaders, type HeaderMap } from "./headers";
 import {
   capabilitiesFor,
   chatThinkingEnabled,
@@ -33,6 +34,8 @@ export interface OpenAICompatibleOptions {
   cacheStyle?: "openai" | "deepseek" | "volcengine";
   /** 模型能力声明（由 factory 按模型注入），用于统一 maxTokens 与思考开关。 */
   capabilities?: ModelCapabilities;
+  /** 提供商级自定义请求头（同名覆盖默认头，`{{apiKey}}` 替换为密钥）。 */
+  headers?: HeaderMap;
 }
 
 /** 将统一消息转换为 OpenAI 兼容 Chat Completions 的 messages。 */
@@ -138,6 +141,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private readonly apiBase: string;
   private readonly cacheStyle: "openai" | "deepseek" | "volcengine";
   private readonly capabilities: ModelCapabilities;
+  private readonly headers: Record<string, string>;
 
   constructor(opts: OpenAICompatibleOptions) {
     this.name = opts.name ?? "openai-compatible";
@@ -145,6 +149,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.apiKey = opts.apiKey;
     this.apiBase = opts.apiBase.replace(/\/$/, "");
     this.cacheStyle = opts.cacheStyle ?? "openai";
+    this.headers = opts.headers ?? {};
     this.capabilities =
       opts.capabilities ?? capabilitiesFor({ provider: this.name as any, modelId: opts.model, apiBase: opts.apiBase });
   }
@@ -200,11 +205,15 @@ export class OpenAICompatibleProvider implements LLMProvider {
   private async post(body: Record<string, unknown>, options: LLMChatOptions, stream: boolean): Promise<Response> {
     const res = await fetchWithTimeout(`${this.apiBase}/chat/completions`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: stream ? "text/event-stream" : "application/json",
-        Authorization: `Bearer ${this.apiKey}`,
-      },
+      headers: mergeHeaders(
+        {
+          "Content-Type": "application/json",
+          Accept: stream ? "text/event-stream" : "application/json",
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        this.headers,
+        this.apiKey,
+      ),
       body: JSON.stringify(body),
       signal: options.signal,
       timeoutMs: 120000,

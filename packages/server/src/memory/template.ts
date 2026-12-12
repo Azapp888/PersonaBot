@@ -154,14 +154,7 @@ export async function reorganizeMemoryWithTemplate(
   }
 
   // 写盘前留一份旧内容，便于覆盖后回滚（同目录 MEMORY.md.bak）
-  const before = readMemoryFile(persona.id, userId, target);
-  if (before && before.trim()) {
-    try {
-      writeFileSync(join(memoryDirPath(persona.id, userId), `${target}.bak`), before, "utf8");
-    } catch (err) {
-      logger.warn({ personaId: persona.id, err: (err as Error).message }, "memory backup write failed, continue");
-    }
-  }
+  backupMemoryFile(persona.id, userId, target);
 
   writeMemoryFile(persona, userId, target, content);
   logger.info({ personaId: persona.id, userId, sources: sources.length }, "memory files reorganized with template");
@@ -182,4 +175,24 @@ const TEMPLATE_SECTIONS = [
 /** 返回模型输出里缺失的栏目标题（空数组 = 结构合法）。 */
 export function missingTemplateSections(content: string): string[] {
   return TEMPLATE_SECTIONS.filter((heading) => !content.includes(heading));
+}
+
+/**
+ * 覆盖前把旧内容备份到同目录 `<name>.bak`（A-13）。
+ *
+ * 抽成独立函数只为可测：模板写入分支需要一个能返回合规 7 栏目的模型，
+ * 而单测里只有 MockProvider（内容不可控）。这样至少能直接断言
+ * 「旧内容被原样留了一份」这个行为本身。
+ * 返回是否真的写了备份（无旧内容时不写）。
+ */
+export function backupMemoryFile(personaId: string, userId: string, name: string): boolean {
+  const before = readMemoryFile(personaId, userId, name);
+  if (!before || !before.trim()) return false;
+  try {
+    writeFileSync(join(memoryDirPath(personaId, userId), `${name}.bak`), before, "utf8");
+    return true;
+  } catch (err) {
+    logger.warn({ personaId, err: (err as Error).message }, "memory backup write failed, continue");
+    return false;
+  }
 }

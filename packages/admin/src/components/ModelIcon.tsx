@@ -219,6 +219,14 @@ const RULES: BrandRule[] = [
     patterns: [/mock/],
   },
   {
+    key: "opencode",
+    label: "opencode Zen",
+    svg: "",
+    color: "#0F172A",
+    glyph: "OC",
+    patterns: [/opencode/],
+  },
+  {
     key: "custom",
     label: "自定义（OpenAI 兼容）",
     svg: customSvg,
@@ -279,6 +287,20 @@ export function ModelIcon({
 }) {
   const brand = matchModelBrand(modelId, name, providerName);
   if (!brand) return null;
+  // 无内置 SVG 资源时用品牌色字母标记（glyph）兜底，避免为一个品牌塞进大体积 svg。
+  if (!brand.svg) {
+    return (
+      <span
+        role="img"
+        aria-label={brand.label}
+        title={brand.label}
+        className="inline-flex shrink-0 select-none items-center justify-center align-middle font-mono font-semibold leading-none"
+        style={{ width: size, height: size, color: brand.color, fontSize: Math.max(8, Math.round(size * 0.55)) }}
+      >
+        {brand.glyph}
+      </span>
+    );
+  }
   const html = colorizedSvg(brand.svg, brand.color);
   return (
     <span

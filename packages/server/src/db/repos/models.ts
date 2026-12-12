@@ -4,6 +4,7 @@ import type { ModelRecord, ModelProvider } from "../../types";
 import { newId, now } from "../../utils/id";
 import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
 import { normalizeBase } from "../../llm/provider-classify";
+import { parseHeaders, serializeHeaders, type HeaderMap } from "../../llm/headers";
 
 /**
  * 取出地址的协议（http / https）。normalizeBase 会丢掉协议，
@@ -26,6 +27,7 @@ function map(row: any): ModelRecord {
     maxTokens: row.max_tokens,
     enabled: !!row.enabled,
     supportsVision: !!row.supports_vision,
+    headers: parseHeaders(row.headers),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -41,6 +43,8 @@ export interface ModelInput {
   maxTokens?: number;
   enabled?: boolean;
   supportsVision?: boolean;
+  /** 自定义请求头（JSON 落库；未配置为空对象）。 */
+  headers?: HeaderMap;
 }
 
 export const modelRepo = {
@@ -62,8 +66,8 @@ export const modelRepo = {
     const ts = now();
     this.db()
       .prepare(
-        `INSERT INTO models (id, name, provider, api_key, api_base, model_id, temperature, max_tokens, enabled, supports_vision, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO models (id, name, provider, api_key, api_base, model_id, temperature, max_tokens, enabled, supports_vision, headers, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -76,6 +80,7 @@ export const modelRepo = {
         input.maxTokens ?? 2048,
         input.enabled === false ? 0 : 1,
         input.supportsVision ? 1 : 0,
+        serializeHeaders(input.headers),
         ts,
         ts,
       );
@@ -93,7 +98,7 @@ export const modelRepo = {
           : current.apiKey;
     this.db()
       .prepare(
-        `UPDATE models SET name = ?, provider = ?, api_key = ?, api_base = ?, model_id = ?, temperature = ?, max_tokens = ?, enabled = ?, supports_vision = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE models SET name = ?, provider = ?, api_key = ?, api_base = ?, model_id = ?, temperature = ?, max_tokens = ?, enabled = ?, supports_vision = ?, headers = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         input.name ?? current.name,
@@ -105,6 +110,7 @@ export const modelRepo = {
         input.maxTokens ?? current.maxTokens,
         input.enabled !== undefined ? (input.enabled ? 1 : 0) : current.enabled ? 1 : 0,
         input.supportsVision !== undefined ? (input.supportsVision ? 1 : 0) : current.supportsVision ? 1 : 0,
+        input.headers !== undefined ? serializeHeaders(input.headers) : serializeHeaders(current.headers),
         now(),
         id,
       );

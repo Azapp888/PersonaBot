@@ -73,6 +73,7 @@ const PRESET_ORDER = [
   "spark",
   "xai",
   "openrouter",
+  "opencode",
   "minimax",
   "custom",
   "mock",

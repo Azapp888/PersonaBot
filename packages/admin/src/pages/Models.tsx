@@ -47,9 +47,32 @@ const providerDefaults: Record<string, { base: string; model: string }> = {
   xai: { base: "https://api.x.ai/v1", model: "grok-4" },
   openrouter: { base: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
   siliconflow: { base: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-VL-72B-Instruct" },
+  opencode: { base: "https://opencode.ai/zen/v1", model: "kimi-k2" },
   custom: { base: "", model: "" },
   mock: { base: "", model: "mock-roleplay" },
 };
+
+/** 请求头编辑行（键/值两列）；空键的行在提交时忽略。 */
+interface HeaderRow {
+  key: string;
+  value: string;
+}
+
+/** 已保存的请求头 → 编辑行；没有时给一行空行，避免用户无处下手。 */
+function headersToRows(headers?: Record<string, string> | null): HeaderRow[] {
+  const rows = Object.entries(headers ?? {}).map(([key, value]) => ({ key, value: String(value ?? "") }));
+  return rows.length ? rows : [{ key: "", value: "" }];
+}
+
+/** 编辑行 → 请求头对象；空键忽略，值里的 {{apiKey}} 原样保留给后端替换。 */
+function rowsToHeaders(rows: HeaderRow[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const row of rows ?? []) {
+    const key = row.key.trim();
+    if (key) out[key] = row.value;
+  }
+  return out;
+}
 
 /** 提供商下拉里「自定义名称」的哨兵值（不会作为真正的 provider 存储）。 */
 const CUSTOM_PROVIDER = "__custom__";
@@ -362,6 +385,7 @@ function ProviderModal({
     temperature: 0.8,
     maxTokens: 2048,
     supportsVision: false,
+    headers: headersToRows(null),
   });
   const [members, setMembers] = useState<ModelRecord[]>([]);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
@@ -390,6 +414,7 @@ function ProviderModal({
         temperature: 0.8,
         maxTokens: 2048,
         supportsVision: false,
+        headers: headersToRows(group.headers),
       });
       setMembers(modelsOfGroup(models, group.key));
     } else {
@@ -401,6 +426,7 @@ function ProviderModal({
         temperature: 0.8,
         maxTokens: 2048,
         supportsVision: false,
+        headers: headersToRows(null),
       });
       setMembers([]);
     }
@@ -427,6 +453,7 @@ function ProviderModal({
         provider: form.provider,
         apiKey: form.apiKey || undefined,
         apiBase: form.apiBase || undefined,
+        headers: rowsToHeaders(form.headers),
       });
       setDiscovered(res.models);
       const existing = new Set([...members.map((m) => m.modelId), ...pending.map((p) => p.modelId)]);
@@ -442,6 +469,15 @@ function ProviderModal({
       setDiscovering(false);
     }
   };
+
+  const setHeaderRow = (index: number, patch: Partial<HeaderRow>) =>
+    setForm((f: any) => ({
+      ...f,
+      headers: (f.headers as HeaderRow[]).map((row, i) => (i === index ? { ...row, ...patch } : row)),
+    }));
+  const addHeaderRow = () => setForm((f: any) => ({ ...f, headers: [...(f.headers as HeaderRow[]), { key: "", value: "" }] }));
+  const removeHeaderRow = (index: number) =>
+    setForm((f: any) => ({ ...f, headers: (f.headers as HeaderRow[]).filter((_, i) => i !== index) }));
 
   const addManual = () => {
     const id = manual.trim();
@@ -478,6 +514,7 @@ function ProviderModal({
           provider: form.provider,
           apiBase: form.apiBase === originalBase ? undefined : form.apiBase,
           apiKey: form.apiKey || undefined,
+          headers: rowsToHeaders(form.headers),
           addModels: pending,
           removeModelIds: Array.from(removed),
         });
@@ -490,6 +527,7 @@ function ProviderModal({
           temperature: form.temperature,
           maxTokens: form.maxTokens,
           supportsVision: form.supportsVision,
+          headers: rowsToHeaders(form.headers),
           models: pending,
         });
         onSaved(
@@ -551,6 +589,7 @@ function ProviderModal({
               <option value="xai">xAI Grok</option>
               <option value="openrouter">OpenRouter</option>
               <option value="siliconflow">SiliconFlow 硅基流动</option>
+              <option value="opencode">opencode Zen</option>
               <option value="custom">自定义（OpenAI 兼容）</option>
               <option value={CUSTOM_PROVIDER}>自定义名称…</option>
               <option value="mock">Mock（本地联调）</option>
@@ -593,6 +632,39 @@ function ProviderModal({
             )}
           </Label>
           <Input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} />
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between gap-3">
+            <Label>自定义请求头</Label>
+            <Button size="sm" variant="outline" onClick={addHeaderRow}>
+              <Plus className="h-3.5 w-3.5" /> 添加
+            </Button>
+          </div>
+          <div className="mt-2 space-y-2">
+            {(form.headers as HeaderRow[]).map((row, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Input
+                  value={row.key}
+                  onChange={(e) => setHeaderRow(i, { key: e.target.value })}
+                  placeholder="X-Title"
+                  aria-label="请求头名称"
+                />
+                <Input
+                  value={row.value}
+                  onChange={(e) => setHeaderRow(i, { value: e.target.value })}
+                  placeholder="PersonaBot"
+                  aria-label="请求头值"
+                />
+                <Button variant="ghost" size="sm" onClick={() => removeHeaderRow(i)} aria-label="删除该请求头">
+                  <Trash2 className="h-3.5 w-3.5 text-alert" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <p className="mt-1 text-[12px] text-muted">
+            {"值里可用 {{apiKey}} 引用该提供商的 API Key（发送时换成真实 Key）；个别网关需要特定头（如 X-Title）才能调用。空行会被忽略。"}
+          </p>
         </div>
 
         <div className="border border-rule bg-ink/[0.02] p-3">

@@ -111,6 +111,7 @@ export type BuiltinProvider =
   | "xai"
   | "openrouter"
   | "siliconflow"
+  | "opencode"
   | "custom"
   | "mock";
 
@@ -132,6 +133,11 @@ export interface ModelRecord {
   enabled: boolean;
   /** 该模型是否支持读取图片（多模态视觉）。 */
   supportsVision: boolean;
+  /**
+   * 该模型的自定义请求头（同名覆盖默认头，`{{apiKey}}` 会被替换成密钥）。
+   * 未配置时为空对象。
+   */
+  headers?: Record<string, string> | null;
   createdAt: number;
   updatedAt: number;
 }

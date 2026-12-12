@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Eraser, RefreshCw, Trash2 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type { ConversationDetail, Persona } from "@/lib/types";
 import {
   Badge,
@@ -14,6 +14,10 @@ import {
 } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 import { formatDateTime } from "@/lib/utils";
+
+/** 服务端 B-04 起给每条消息下发 fingerprint（删除时必须原样回传）。
+ *  lib/types.ts 由另一会话维护，这里就地补类型，避免动共用文件。 */
+type MessageWithFingerprint = { fingerprint?: string };
 
 const roleLabels: Record<string, string> = {
   user: "用户",
@@ -175,13 +179,19 @@ export function ConversationsPage() {
       try {
         afterCleanup(label, await action());
       } catch (err) {
-        push((err as Error).message, "error");
+        if (err instanceof ApiError && err.status === 409) {
+          // 目标在别处被改过（另一标签页/并发）：刷新详情拿新指纹，并明确提示重新确认，不静默失败。
+          push("内容已变化，请重新确认", "error");
+          void reload();
+        } else {
+          push((err as Error).message, "error");
+        }
       } finally {
         busyRef.current = false;
         setBusy(false);
       }
     },
-    [afterCleanup, push],
+    [afterCleanup, push, reload],
   );
 
   const purgeLine = purgeMemories ? "已勾选：将同时删除受影响日期的已有记忆（日记忆与原子事实）。" : null;
@@ -192,6 +202,13 @@ export function ConversationsPage() {
     const target = viewing();
     if (!target) return;
     const message = detail?.messages.find((m) => m.index === index);
+    // B-04：删除必须回传目标消息的指纹；拿不到就先刷新详情，避免直接吃 400。
+    const fingerprint = (message as MessageWithFingerprint | undefined)?.fingerprint;
+    if (!fingerprint) {
+      push("详情已更新，请重新确认", "error");
+      void reload();
+      return;
+    }
     const lines = [
       `确认删除用户「${target.userId}」的第 ${index + 1} 条消息？`,
       `消息摘要：${summarize(message?.content)}`,
@@ -200,7 +217,7 @@ export function ConversationsPage() {
     lines.push("删除后无法恢复。");
     if (!confirm(lines.join("\n"))) return;
     await runCleanup("已删除", () =>
-      api.deleteConversationMessage(target.personaId, target.userId, index, purgeMemories),
+      api.deleteConversationMessage(target.personaId, target.userId, index, fingerprint, purgeMemories),
     );
   };
 
@@ -209,6 +226,12 @@ export function ConversationsPage() {
     const target = viewing();
     if (!target) return;
     const message = detail?.messages.find((m) => m.index === index);
+    const fingerprint = (message as MessageWithFingerprint | undefined)?.fingerprint;
+    if (!fingerprint) {
+      push("详情已更新，请重新确认", "error");
+      void reload();
+      return;
+    }
     const rest = Math.max(1, (detail?.messages.length ?? index + 1) - index);
     const lines = [
       `确认删除用户「${target.userId}」的第 ${index + 1} 条及其后的全部消息（共 ${rest} 条）？`,
@@ -218,7 +241,7 @@ export function ConversationsPage() {
     lines.push("删除后无法恢复。");
     if (!confirm(lines.join("\n"))) return;
     await runCleanup("已清空后续", () =>
-      api.deleteConversationFrom(target.personaId, target.userId, index, purgeMemories),
+      api.deleteConversationFrom(target.personaId, target.userId, index, fingerprint, purgeMemories),
     );
   };
 

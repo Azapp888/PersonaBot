@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { config } from "../config";
 import { memoryRepo } from "../db/repos/memories";
@@ -332,16 +332,13 @@ export function readMemoryFile(personaId: string, userId: string, name: string):
  * 落盘统一由写路径（手改保存 / AI 追加 / 每日记忆生成 / 注入前的读取）触发。
  */
 export function listMemoryFiles(persona: Persona, userId: string): string[] {
-  const dir = memoryDirPath(persona.id, userId);
-  const extra = (() => {
-    if (!existsSync(dir)) return [];
-    try {
-      return readdirSync(dir).filter((f) => f.endsWith(".md") && !MEMORY_FILE_NAMES.includes(f as any));
-    } catch {
-      return [];
-    }
-  })();
-  return [...MEMORY_FILE_NAMES, ...extra];
+  // B-05：只列白名单内的记忆文件。
+  // 旧实现会把目录里任何 *.md（例如手工放的 notes.md）也列进来，但读/写/重置
+  // 全都只认白名单 —— 下拉里出现一个点开就 400 的条目，属于自相矛盾。
+  // 额外文件仍原样留在磁盘上，不受影响。
+  void persona;
+  void userId;
+  return [...MEMORY_FILE_NAMES];
 }
 
 /** 用户手动保存记忆文件：落库标记为「手动编辑」，并同步写盘。只允许三个受管的记忆文件。 */

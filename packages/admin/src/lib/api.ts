@@ -279,19 +279,36 @@ export const api = {
   // conversations
   conversations: (params: { personaId?: string; userId?: string } = {}) =>
     request<{ items: ConversationOverviewItem[]; total: number }>("GET", `/api/conversations?${toQuery(params)}`),
+  /** 服务端 B-04 起每条消息带 fingerprint（删除时必须原样回传）。types.ts 由另一会话维护，这里就地补类型。 */
   conversationDetail: (personaId: string, userId: string) =>
-    request<ConversationDetail>("GET", `/api/conversations/detail?${toQuery({ personaId, userId })}`),
-  deleteConversationMessage: (personaId: string, userId: string, index: number, purgeMemories = false) =>
+    request<ConversationDetail & { messages: (ConversationDetail["messages"][number] & { fingerprint?: string })[] }>(
+      "GET",
+      `/api/conversations/detail?${toQuery({ personaId, userId })}`,
+    ),
+  // B-04：删除必须带 expectFingerprint（取自 detail 的 fingerprint），缺失 400 / 不匹配 409。
+  deleteConversationMessage: (
+    personaId: string,
+    userId: string,
+    index: number,
+    expectFingerprint: string,
+    purgeMemories = false,
+  ) =>
     request<{ ok: boolean; removed: number; invalidated: number; memoriesRemoved: number }>(
       "DELETE",
       "/api/conversations/message",
-      { personaId, userId, index, purgeMemories },
+      { personaId, userId, index, expectFingerprint, purgeMemories },
     ),
-  deleteConversationFrom: (personaId: string, userId: string, index: number, purgeMemories = false) =>
+  deleteConversationFrom: (
+    personaId: string,
+    userId: string,
+    index: number,
+    expectFingerprint: string,
+    purgeMemories = false,
+  ) =>
     request<{ ok: boolean; removed: number; invalidated: number; memoriesRemoved: number }>(
       "DELETE",
       "/api/conversations/from",
-      { personaId, userId, index, purgeMemories },
+      { personaId, userId, index, expectFingerprint, purgeMemories },
     ),
   resetConversation: (personaId: string, userId: string, purgeMemories = false) =>
     request<{ ok: boolean; removed: number; invalidated: number; memoriesRemoved: number }>(
@@ -426,6 +443,7 @@ export const api = {
     temperature?: number;
     maxTokens?: number;
     supportsVision?: boolean;
+    headers?: Record<string, string>;
     models?: { modelId: string; name?: string; supportsVision?: boolean }[];
   }) => request<{ ok: boolean; groupKey: string; created: ModelRecord[]; skipped: string[] }>("POST", "/api/models/providers", data),
   updateProvider: (data: {
@@ -434,12 +452,13 @@ export const api = {
     provider?: string;
     apiBase?: string | null;
     apiKey?: string;
+    headers?: Record<string, string>;
     addModels?: { modelId: string; name?: string; supportsVision?: boolean }[];
     removeModelIds?: string[];
   }) => request<{ ok: boolean; providerId?: string; updated: ModelRecord[]; added: ModelRecord[]; removed: number }>("PUT", "/api/models/providers", data),
   deleteProvider: (data: { groupKey?: string; providerId?: string; provider?: string; apiBase?: string | null }) =>
     request<{ ok: boolean; removed: number }>("DELETE", "/api/models/providers", data),
-  discoverProvider: (data: { provider: string; apiKey?: string; apiBase?: string }) =>
+  discoverProvider: (data: { provider: string; apiKey?: string; apiBase?: string; headers?: Record<string, string> }) =>
     request<{ ok: boolean; models: DiscoveredModel[]; reusedKey?: boolean }>("POST", "/api/models/providers/discover", data),
   createModelsBatch: (data: {
     provider: string;
@@ -450,14 +469,15 @@ export const api = {
     maxTokens?: number;
     enabled?: boolean;
     supportsVision?: boolean;
+    headers?: Record<string, string>;
   }) => request<{ ok: boolean; created: ModelRecord[]; skipped: string[]; reusedKey?: boolean }>("POST", "/api/models/batch", data),
   updateModel: (id: string, data: any) => request<ModelRecord>("PUT", `/api/models/${encodeURIComponent(id)}`, data),
   deleteModel: (id: string) => request<{ ok: boolean }>("DELETE", `/api/models/${encodeURIComponent(id)}`),
   testModel: (id: string) =>
     requestLong<{ ok: boolean; reply?: string; message?: string }>("POST", `/api/models/${encodeURIComponent(id)}/test`),
-  discoverModels: (data: { provider: string; apiKey?: string; apiBase?: string }) =>
+  discoverModels: (data: { provider: string; apiKey?: string; apiBase?: string; headers?: Record<string, string> }) =>
     requestLong<{ ok: boolean; models: DiscoveredModel[]; reusedKey?: boolean }>("POST", "/api/models/discover", data),
-  discoverModelById: (id: string, data: { provider?: string; apiKey?: string; apiBase?: string }) =>
+  discoverModelById: (id: string, data: { provider?: string; apiKey?: string; apiBase?: string; headers?: Record<string, string> }) =>
     requestLong<{ ok: boolean; models: DiscoveredModel[]; reusedKey?: boolean }>(
       "POST",
       `/api/models/${encodeURIComponent(id)}/discover`,

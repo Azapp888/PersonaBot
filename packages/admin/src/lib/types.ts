@@ -15,6 +15,7 @@ export type BuiltinProvider =
   | "xai"
   | "openrouter"
   | "siliconflow"
+  | "opencode"
   | "custom"
   | "mock";
 
@@ -194,6 +195,8 @@ export interface ModelRecord {
   enabled: boolean;
   supportsVision: boolean;
   apiKeySet: boolean;
+  /** 提供商级自定义请求头；值支持 {{apiKey}} 占位符。 */
+  headers?: Record<string, string> | null;
   /** 按「提供商地址」归类的派生字段 */
   providerKey?: string;
   providerLabel?: string;
@@ -216,6 +219,8 @@ export interface ProviderGroup {
   providerId?: string;
   /** 是否已保存提供商级密钥。 */
   apiKeySet?: boolean;
+  /** 提供商级自定义请求头；值支持 {{apiKey}} 占位符。 */
+  headers?: Record<string, string> | null;
 }
 
 export interface DiscoveredModel {

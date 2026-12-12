@@ -1,5 +1,6 @@
 import { fetchWithTimeout } from "../utils/http";
 import { LLMError } from "./provider";
+import { mergeHeaders, type HeaderMap } from "./headers";
 
 export interface DiscoveredModel {
   id: string;
@@ -13,10 +14,12 @@ export interface DiscoverOptions {
   provider: string;
   apiKey: string;
   apiBase?: string | null;
+  /** 提供商级自定义请求头（含 `{{apiKey}}` 替换）；否则带特殊头的提供商连模型列表都探测不了。 */
+  headers?: HeaderMap;
   signal?: AbortSignal;
 }
 
-const DEFAULT_BASES: Record<string, string> = {
+export const DEFAULT_BASES: Record<string, string> = {
   openai: "https://api.openai.com/v1",
   deepseek: "https://api.deepseek.com/v1",
   anthropic: "https://api.anthropic.com",
@@ -32,6 +35,7 @@ const DEFAULT_BASES: Record<string, string> = {
   xai: "https://api.x.ai/v1",
   openrouter: "https://openrouter.ai/api/v1",
   siliconflow: "https://api.siliconflow.cn/v1",
+  opencode: "https://opencode.ai/zen/v1",
 };
 
 /**
@@ -56,19 +60,20 @@ export async function discoverModels(opts: DiscoverOptions): Promise<DiscoveredM
   const base = (opts.apiBase || DEFAULT_BASES[provider] || DEFAULT_BASES.openai).replace(/\/$/, "");
 
   if (provider === "anthropic") {
-    return discoverAnthropic(base, opts.apiKey, opts.signal);
+    return discoverAnthropic(base, opts.apiKey, opts.headers, opts.signal);
   }
-  return discoverOpenAICompatible(base, opts.apiKey, opts.signal);
+  return discoverOpenAICompatible(base, opts.apiKey, opts.headers, opts.signal);
 }
 
 async function discoverOpenAICompatible(
   base: string,
   apiKey: string,
+  customHeaders?: HeaderMap,
   signal?: AbortSignal,
 ): Promise<DiscoveredModel[]> {
   const res = await requestModels(
     `${base}/models`,
-    { Authorization: `Bearer ${apiKey}` },
+    mergeHeaders({ Authorization: `Bearer ${apiKey}` }, customHeaders, apiKey),
     signal,
   );
   const data: any = await res.json();
@@ -82,10 +87,15 @@ async function discoverOpenAICompatible(
   );
 }
 
-async function discoverAnthropic(base: string, apiKey: string, signal?: AbortSignal): Promise<DiscoveredModel[]> {
+async function discoverAnthropic(
+  base: string,
+  apiKey: string,
+  customHeaders?: HeaderMap,
+  signal?: AbortSignal,
+): Promise<DiscoveredModel[]> {
   const res = await requestModels(
     `${base}/v1/models`,
-    { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+    mergeHeaders({ "x-api-key": apiKey, "anthropic-version": "2023-06-01" }, customHeaders, apiKey),
     signal,
   );
   const data: any = await res.json();

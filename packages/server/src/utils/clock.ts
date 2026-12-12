@@ -195,3 +195,34 @@ export const systemClock = {
     return zoned(ts, timeZone).formatted;
   },
 };
+
+/**
+ * 在指定 IANA 时区把时间戳格式化成 `YYYY-MM-DD`。
+ *
+ * B-03：以前记忆窗口与 `sourceDate` 用的是 `utils/id.ts` 的 `formatDate()`，
+ * 它取**进程本地时区**（由启动时设置的 TZ 决定）；而提示词报时用的是
+ * `settings.timezone`。两者在「改了时区但没重启」时会对不上，日切也会错位。
+ * 现在统一走这个函数，时区来源只有 settings 一个。
+ */
+export function formatDateIn(timeZone: string | undefined, ts: number = Date.now()): string {
+  return zoned(ts, timeZone).date;
+}
+
+/**
+ * 指定时区下「当天 00:00」对应的 UTC 毫秒时间戳。
+ *
+ * 先按该时区的偏移把时间搬成"本地墙钟"，取整到天，再搬回 UTC。
+ * 注意：跨越夏令时切换的那一天，结果可能与真实本地午夜差 1 小时——这是无第三方
+ * 时区库时的已知边界，对本项目的日切粒度（按天）不构成实际问题。
+ */
+export function startOfDayIn(timeZone: string | undefined, ts: number = Date.now()): number {
+  const offset = offsetMinutes(ts, normalizeTz(timeZone));
+  const localMs = ts + offset * 60_000;
+  const localDayStart = Math.floor(localMs / 86_400_000) * 86_400_000;
+  return localDayStart - offset * 60_000;
+}
+
+/** 指定时区下「ts 所在自然日的下一天 00:00」（左闭右开区间的右端）。 */
+export function endOfDayIn(timeZone: string | undefined, ts: number = Date.now()): number {
+  return startOfDayIn(timeZone, ts) + 86_400_000;
+}

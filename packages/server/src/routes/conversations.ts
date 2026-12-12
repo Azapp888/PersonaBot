@@ -7,6 +7,7 @@ import { personaRepo } from "../db/repos/personas";
 import { contentToText } from "../llm/provider";
 import { auditFromRequest } from "../audit/log";
 import { formatDate } from "../utils/id";
+import { createHash } from "node:crypto";
 import type { ChatMessage } from "../types";
 
 interface PairBody {
@@ -14,10 +15,53 @@ interface PairBody {
   userId?: string;
   index?: number;
   purgeMemories?: boolean;
+  /** B-04：目标消息的期望指纹（见 messageFingerprint）。删除接口必填。 */
+  expectFingerprint?: unknown;
 }
 
 function messageText(message: ChatMessage): string {
   return typeof message.content === "string" ? message.content : contentToText(message.content);
+}
+
+/**
+ * 消息指纹（B-04）。
+ *
+ * 用 `role + "\n" + content` 的 sha256 前 16 位。选「内容指纹」而不是「消息 id」：
+ * `messages` 是存在会话记录里的 JSON 数组，历史数据没有 id 字段，加 id 要动数据迁移；
+ * 指纹由客户端用 detail 接口已有的 `role`/`content` 现算，前端零迁移成本。
+ *
+ * 作用：删除必须带上「我以为要删的是哪条」。并发、重试、两个标签页操作时，
+ * 目标已变 → 指纹对不上 → 409 且不删，而不是按下标把下一条误删。
+ */
+export function messageFingerprint(role: string, content: string): string {
+  return createHash("sha256").update(`${role}\n${content}`).digest("hex").slice(0, 16);
+}
+
+/** 校验期望指纹。返回 null 表示通过；否则返回应当直接下发的错误。 */
+function checkFingerprint(
+  target: ChatMessage | undefined,
+  expect: unknown,
+): { status: 400 | 409; body: Record<string, unknown> } | null {
+  if (typeof expect !== "string" || !expect) {
+    return {
+      status: 400,
+      body: { error: "bad_request", message: "expectFingerprint 必填（取自 detail 接口的 fingerprint 字段）" },
+    };
+  }
+  if (!target) return null; // 目标不存在交给调用方走 404
+  const actual = messageFingerprint(target.role, messageText(target));
+  if (actual !== expect) {
+    return {
+      status: 409,
+      body: {
+        error: "conflict",
+        message: "目标消息已变化（可能已被删除或被新消息顶替），请刷新后重试",
+        expected: expect,
+        actual,
+      },
+    };
+  }
+  return null;
 }
 
 /**
@@ -125,6 +169,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         role: message.role,
         content: messageText(message),
         timestamp: message.timestamp ?? null,
+        // B-04：删除时原样回传，服务端据此确认「要删的还是我以为的那条」
+        fingerprint: messageFingerprint(message.role, messageText(message)),
       })),
       summary: context?.summary ?? "",
       summarizedUpto: context?.summarizedUpto ?? 0,
@@ -139,6 +185,10 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     if (!pair || index === null) {
       return reply.code(400).send({ error: "bad_request", message: "personaId/userId/index 必填" });
     }
+    // B-04：先校验期望指纹，不一致直接 409 且不动数据（并发/重放防护）
+    const target = conversationRepo.find(pair.personaId, pair.userId)?.messages[index];
+    const fpError = checkFingerprint(target, body?.expectFingerprint);
+    if (fpError) return reply.code(fpError.status).send(fpError.body);
     const removed = conversationRepo.deleteAt(pair.personaId, pair.userId, index);
     if (!removed) return reply.code(404).send({ error: "not_found", message: "消息不存在" });
     const result = invalidateRemoved(pair.personaId, pair.userId, [removed], body!.purgeMemories === true);
@@ -164,6 +214,18 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     if (index > total) {
       return reply.code(400).send({ error: "bad_request", message: "index 超出会话消息范围" });
     }
+    // B-04：同样校验「从该下标起要清掉的第一条」的指纹。
+    // 目标不存在（index == total，通常是上一次请求已经删过了）时也判 409：
+    // 返回 200 + removed:0 会让调用方以为"又删了一次成功"，掩盖重放/并发。
+    const head = conversationRepo.find(pair.personaId, pair.userId)?.messages[index];
+    if (!head) {
+      return reply.code(409).send({
+        error: "conflict",
+        message: "目标消息不存在（可能已被删除），请刷新后重试",
+      });
+    }
+    const fpError = checkFingerprint(head, body?.expectFingerprint);
+    if (fpError) return reply.code(fpError.status).send(fpError.body);
     const removed = conversationRepo.deleteFrom(pair.personaId, pair.userId, index);
     const result = invalidateRemoved(pair.personaId, pair.userId, removed, body!.purgeMemories === true);
     resetSummary(pair.personaId, pair.userId);

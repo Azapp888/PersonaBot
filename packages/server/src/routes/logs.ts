@@ -301,6 +301,35 @@ function eventsToMarkdown(items: PresentedEvent[], filter: SystemLogFilter, expo
   return lines.join("\n");
 }
 
+/**
+ * 解析分页 limit / offset（B-05）。
+ *
+ * 旧实现是 `Math.min(Math.max(1, Number(q.limit) || 100), MAX_PAGE)`：
+ * `-5` 静默变 1、`0` 变 100、`abc` 变 100 —— 调用方拿到的条数与请求完全不符却毫无提示。
+ * 现在：缺省用默认值；明确传但非法（非整数、<1、超上限）一律 400。
+ */
+export function parseLimitParam(
+  raw: unknown,
+  fallback: number,
+  max: number,
+): { value: number } | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return { value: fallback };
+  const n = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isInteger(n)) return { error: `limit 必须是整数（收到 ${String(raw)}）` };
+  if (n < 1) return { error: "limit 必须 ≥ 1" };
+  if (n > max) return { error: `limit 不能超过 ${max}` };
+  return { value: n };
+}
+
+/** offset 同理：负数/非数字不再静默变 0。 */
+export function parseOffsetParam(raw: unknown): { value: number } | { error: string } {
+  if (raw === undefined || raw === null || raw === "") return { value: 0 };
+  const n = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isInteger(n)) return { error: `offset 必须是整数（收到 ${String(raw)}）` };
+  if (n < 0) return { error: "offset 必须 ≥ 0" };
+  return { value: n };
+}
+
 export async function logRoutes(app: FastifyInstance): Promise<void> {
   // 用户下拉：聚合日志里出现过的用户 ID（可按角色过滤）。
   app.get("/api/logs/users", { preHandler: [app.authenticate] }, async (request) => {
@@ -309,11 +338,15 @@ export async function logRoutes(app: FastifyInstance): Promise<void> {
     return { users: combinedUsers(personaId) };
   });
 
-  app.get("/api/logs", { preHandler: [app.authenticate] }, async (request) => {
+  app.get("/api/logs", { preHandler: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
     const filter = parseFilter(query);
-    const limit = Math.min(Math.max(1, Number(query.limit) || 100), MAX_PAGE);
-    const offset = Math.max(0, Number(query.offset) || 0);
+    const limitResult = parseLimitParam(query.limit, 100, MAX_PAGE);
+    if ("error" in limitResult) return reply.code(400).send({ error: "bad_request", message: limitResult.error });
+    const offsetResult = parseOffsetParam(query.offset);
+    if ("error" in offsetResult) return reply.code(400).send({ error: "bad_request", message: offsetResult.error });
+    const limit = limitResult.value;
+    const offset = offsetResult.value;
     const total = logRepo.countMessageLogs(filter);
     const rows = logRepo.messageLogs(filter, limit, offset);
     return { total, limit, offset, items: presentRows(rows) };
@@ -347,11 +380,15 @@ export async function logRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // 运行/事件日志：pipeline 与模型请求的结构化记录。
-  app.get("/api/logs/events", { preHandler: [app.authenticate] }, async (request) => {
+  app.get("/api/logs/events", { preHandler: [app.authenticate] }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
     const filter = parseEventFilter(query);
-    const limit = Math.min(Math.max(1, Number(query.limit) || 100), MAX_PAGE);
-    const offset = Math.max(0, Number(query.offset) || 0);
+    const limitResult = parseLimitParam(query.limit, 100, MAX_PAGE);
+    if ("error" in limitResult) return reply.code(400).send({ error: "bad_request", message: limitResult.error });
+    const offsetResult = parseOffsetParam(query.offset);
+    if ("error" in offsetResult) return reply.code(400).send({ error: "bad_request", message: offsetResult.error });
+    const limit = limitResult.value;
+    const offset = offsetResult.value;
     const total = systemLogRepo.count(filter);
     const rows = systemLogRepo.list(filter, limit, offset);
     return { total, limit, offset, items: presentEvents(rows) };

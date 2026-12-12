@@ -31,6 +31,7 @@ const HOST_RULES: HostRule[] = [
   { match: "dashscope.aliyuncs.com", vendor: "dashscope", label: "阿里云百炼（通义千问）" },
   { match: "aliyuncs.com", vendor: "dashscope", label: "阿里云百炼（通义千问）" },
   { match: "openrouter.ai", vendor: "openrouter", label: "OpenRouter" },
+  { match: "opencode.ai", vendor: "opencode", label: "opencode Zen" },
   { match: "siliconflow.cn", vendor: "siliconflow", label: "SiliconFlow 硅基流动" },
   { match: "siliconflow.com", vendor: "siliconflow", label: "SiliconFlow 硅基流动" },
   { match: "moonshot.cn", vendor: "moonshot", label: "Moonshot 月之暗面" },
@@ -70,6 +71,7 @@ export const PROVIDER_DEFAULT_BASE: Record<string, string> = {
   xai: "https://api.x.ai/v1",
   openrouter: "https://openrouter.ai/api/v1",
   siliconflow: "https://api.siliconflow.cn/v1",
+  opencode: "https://opencode.ai/zen/v1",
 };
 
 export interface ProviderGroupKey {
@@ -126,6 +128,7 @@ export const PRESET_LABELS: Record<string, string> = {
   xai: "xAI Grok",
   openrouter: "OpenRouter",
   siliconflow: "SiliconFlow 硅基流动",
+  opencode: "opencode Zen",
   custom: "自定义（OpenAI 兼容）",
   mock: "Mock（本地联调）",
 };
@@ -201,4 +204,6 @@ export interface ProviderGroupView {
   providerId?: string;
   /** 是否已保存提供商级密钥。 */
   apiKeySet?: boolean;
+  /** 该分组已保存的自定义请求头（providers 表优先，其次取分组内模型），前端编辑弹窗回填用。 */
+  headers?: Record<string, string>;
 }

@@ -9,6 +9,7 @@ import { messagePipeline } from "./pipeline/message-pipeline";
 import { startScheduler, stopScheduler } from "./cron/scheduler";
 import { settingsService } from "./settings/service";
 import { resolveIanaTimezone } from "./utils/clock";
+import { pruneRevokedTokens } from "./utils/token-revocation";
 import { scanModelsVision } from "./llm/vision-scan";
 import { logger } from "./logger";
 
@@ -26,6 +27,8 @@ async function main(): Promise<void> {
   ensureRuntimeDirs();
   const db = getDb();
   runMigrations(db);
+  // 吊销名单落在 revoked_tokens 表：启动时清一次过期行，避免无限增长
+  pruneRevokedTokens();
   await seed();
 
   // 清洗历史 system_prompt 中写死的「只对某用户有效」补丁句与用户名，

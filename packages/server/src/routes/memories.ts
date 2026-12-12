@@ -233,6 +233,15 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     if (!personaId || !userId || !name) return reply.code(400).send({ error: "bad_request" });
     const idError = invalidPathIds(personaId, userId);
     if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
+    // B-05：读与写用同一份白名单。
+    // 旧行为能读任意 *.md（例如目录里手工放的 notes.md），但 PUT 会 400 ——
+    // 同一份文件"能读不能写"，前端无法判断它到底算不算记忆文件。
+    if (!isMemoryFileName(name)) {
+      return reply.code(400).send({
+        error: "bad_request",
+        message: "只允许读取 MEMORY.md / USER.md / persona-state.md（其它 .md 不属于记忆文件）",
+      });
+    }
     const content = readMemoryFile(personaId, userId, name);
     if (content === null) return reply.code(404).send({ error: "not_found" });
     const override = memoryFileRepo.find(personaId, userId, name);

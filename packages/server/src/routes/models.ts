@@ -67,6 +67,7 @@ function present(model: ModelRecord) {
     maxTokens: model.maxTokens,
     enabled: model.enabled,
     supportsVision: model.supportsVision,
+    headers: model.headers ?? {},
     apiKeySet: !!model.apiKey,
     // 按「提供商地址」归类的派生信息，供前端分组与展示
     providerKey: group.key,
@@ -95,9 +96,11 @@ function resolveGroupKey(body: any): string | null {
 
 /** 按归一化 apiBase 把模型聚成「提供商地址分组」，密钥数按不同 apiKey 存活性去重。 */
 function buildProviderGroups(models: ModelRecord[]): ProviderGroupView[] {
-  const map = new Map<string, ProviderGroupView & { keySet: Set<string>; providerId?: string; apiKeySet?: boolean }>();
-  for (const m of models) {
-    const g = classify(m);
+  const map = new Map<
+    string,
+    ProviderGroupView & { headers: Record<string, string>; keySet: Set<string> }
+  >();
+  const entryOf = (g: ReturnType<typeof classify>) => {
     let entry = map.get(g.key);
     if (!entry) {
       entry = {
@@ -109,38 +112,34 @@ function buildProviderGroups(models: ModelRecord[]): ProviderGroupView[] {
         models: 0,
         credentials: 0,
         visionModels: 0,
+        headers: {},
         keySet: new Set<string>(),
       };
       map.set(g.key, entry);
     }
+    return entry;
+  };
+  for (const m of models) {
+    const entry = entryOf(classify(m));
     entry.models += 1;
     if (m.supportsVision) entry.visionModels += 1;
     // 以「密文指纹」去重：同一密钥多处存储只算一个凭据，不同密钥分别计入
     if (m.apiKey) entry.keySet.add(m.apiKey);
+    // 分组级头：没有 providers 记录时，用分组内第一个有头的模型回填（避免编辑弹窗是空的）
+    if (!Object.keys(entry.headers).length && m.headers && Object.keys(m.headers).length) {
+      entry.headers = { ...m.headers };
+    }
   }
   // 合并「提供商级配置」记录：即便该分组下暂无模型，也要展示出来。
   for (const p of providerRepo.list()) {
-    const g = classify({ provider: p.name, apiBase: p.apiBase });
-    let entry = map.get(g.key);
-    if (!entry) {
-      entry = {
-        key: g.key,
-        label: g.label,
-        addr: g.addr,
-        vendor: g.vendor,
-        known: g.known,
-        models: 0,
-        credentials: 0,
-        visionModels: 0,
-        keySet: new Set<string>(),
-      };
-      map.set(g.key, entry);
-    }
+    const entry = entryOf(classify({ provider: p.name, apiBase: p.apiBase }));
     entry.providerId = p.id;
     if (p.apiKey) {
       entry.keySet.add(p.apiKey);
       entry.apiKeySet = true;
     }
+    // providers 表是该分组的权威来源，优先于模型上的快照
+    if (Object.keys(p.headers).length) entry.headers = { ...p.headers };
   }
   return Array.from(map.values())
     .map(({ keySet, ...rest }) => ({ ...rest, credentials: keySet.size }))
@@ -170,8 +169,10 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
       return apiBaseError(reply, err);
     }
     const apiKey = body.apiKey || null;
+    // 提供商级自定义请求头：落一条快照到提供商记录，同时下发给该组新模型。
+    const headers = body.headers;
     // 先落一条「提供商级配置」记录，使其在无模型时也能展示与再编辑。
-    const providerRec = providerRepo.create({ name: body.provider, apiBase, apiKey });
+    const providerRec = providerRepo.create({ name: body.provider, apiBase, apiKey, headers });
     const created: ReturnType<typeof present>[] = [];
     const skipped: string[] = [];
     const groupKey = classify({ provider: body.provider, apiBase }).key;
@@ -201,6 +202,7 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
             maxTokens: body.maxTokens,
             enabled: body.enabled !== false,
             supportsVision: (typeof item === "object" && item?.supportsVision === true) || body.supportsVision === true,
+            headers,
           }),
         ),
       );
@@ -240,6 +242,19 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     }
     const hasKeyField = Object.prototype.hasOwnProperty.call(body, "apiKey");
     const apiKey: string | undefined = hasKeyField && body.apiKey ? String(body.apiKey) : undefined;
+    // headers 写入语义与 apiKey 一致：未提供 = 保持不变，显式 {} = 清空。
+    const hasHeadersField = Object.prototype.hasOwnProperty.call(body, "headers");
+    const nextHeaders: Record<string, string> | undefined = hasHeadersField
+      ? (body.headers ?? {})
+      : undefined;
+    // 新增模型的头：本次提交 > providers 记录 > 分组内已有模型（与 GET 分组口径一致）
+    const providerHeaders =
+      existingProvider && Object.keys(existingProvider.headers).length ? existingProvider.headers : undefined;
+    const effectiveHeaders =
+      nextHeaders ??
+      providerHeaders ??
+      members.find((m) => Object.keys(m.headers ?? {}).length)?.headers ??
+      {};
     // 地址换到新主机且没有提交新 Key 时：旧 Key 必须清掉，不能继续随着新地址发出去。
     const clearStoredKeys =
       hasBaseField &&
@@ -249,9 +264,9 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     let providerId = existingProvider?.id;
     if (provider) {
       if (existingProvider) {
-        providerRepo.update(existingProvider.id, { name: provider, apiBase, apiKey, clearApiKey: clearStoredKeys });
+        providerRepo.update(existingProvider.id, { name: provider, apiBase, apiKey, clearApiKey: clearStoredKeys, headers: nextHeaders });
       } else {
-        providerId = providerRepo.create({ name: provider, apiBase, apiKey }).id;
+        providerId = providerRepo.create({ name: provider, apiBase, apiKey, headers: nextHeaders }).id;
       }
     }
     // 级联提供商级配置：名称 -> provider，地址 -> apiBase；密钥可选覆盖（留空表示沿用原值）
@@ -262,6 +277,8 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
       if (hasBaseField && apiBase !== m.apiBase) patch.apiBase = apiBase;
       if (apiKey) patch.apiKey = apiKey;
       else if (clearStoredKeys && m.apiKey) patch.apiKey = "";
+      // headers 只在显式提交时级联，避免「编辑里没动头」把已有头覆盖成空。
+      if (nextHeaders !== undefined) patch.headers = nextHeaders;
       updated.push(present(Object.keys(patch).length ? modelRepo.update(m.id, patch)! : m));
     }
     // 追加新增模型
@@ -291,6 +308,7 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
             maxTokens: body.maxTokens,
             enabled: true,
             supportsVision: (typeof item === "object" && item?.supportsVision === true) || body.supportsVision === true,
+            headers: effectiveHeaders,
           }),
         ),
       );
@@ -349,7 +367,7 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     const apiKey = resolveDiscoverKey(body.provider, requestedBase, storedBase, body.apiKey);
     const startedAt = Date.now();
     try {
-      const models = await discoverModels({ provider: body.provider, apiKey, apiBase });
+      const models = await discoverModels({ provider: body.provider, apiKey, apiBase, headers: body.headers });
       sysLog.info(
         "model",
         `提供商模型检测成功：${body.provider}（${models.length} 个）`,
@@ -429,7 +447,7 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
     const apiKey = resolveDiscoverKey(body.provider, requestedBase, storedBase, body.apiKey);
     const startedAt = Date.now();
     try {
-      const models = await discoverModels({ provider: body.provider, apiKey, apiBase });
+      const models = await discoverModels({ provider: body.provider, apiKey, apiBase, headers: body.headers });
       sysLog.info(
         "model",
         `模型检测成功：${body.provider}（${models.length} 个）`,
@@ -474,6 +492,8 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
         provider: body.provider ?? model.provider,
         apiKey: body.apiKey || modelRepo.decryptedKey(model),
         apiBase: targetBase,
+        // 编辑场景：表单没给头时沿用该模型已保存的头
+        headers: body.headers ?? model.headers,
       });
       sysLog.info(
         "model",
@@ -564,6 +584,7 @@ export async function modelRoutes(app: FastifyInstance): Promise<void> {
             maxTokens: body.maxTokens,
             enabled: body.enabled !== false,
             supportsVision: body.supportsVision === true,
+            headers: body.headers,
           }),
         ),
       );

@@ -373,6 +373,27 @@ CREATE TABLE IF NOT EXISTS platform_targets (
 );
 `,
   },
+  {
+    id: "020_revoked_tokens",
+    // 登出吊销从进程内 Map 落库：重启后已登出的 token 仍是 401。
+    // CREATE TABLE IF NOT EXISTS 天然幂等，重复执行不破坏数据。
+    sql: `
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  jti TEXT PRIMARY KEY,
+  exp INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_exp ON revoked_tokens(exp);
+`,
+  },
+  {
+    id: "021_provider_headers",
+    // 提供商级自定义请求头（如 OpenRouter 的 HTTP-Referer、Anthropic 风格的 x-api-key）。
+    // 模型表也存一份：模型可以在界面上单独覆盖分组的头。
+    sql: `
+ALTER TABLE providers ADD COLUMN headers TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE models ADD COLUMN headers TEXT NOT NULL DEFAULT '{}';
+`,
+  },
 ];
 
 export function runMigrations(database?: Database.Database): void {

@@ -4,12 +4,15 @@ import { toAnthropicContent } from "./multimodal";
 import { fetchWithTimeout } from "../utils/http";
 import { capabilitiesFor, normalizeMaxTokens, type ModelCapabilities } from "./capabilities";
 import { extractSseEvents, sseData, type StreamChunk } from "./stream";
+import { mergeHeaders, type HeaderMap } from "./headers";
 
 export interface AnthropicOptions {
   apiKey: string;
   apiBase?: string;
   model: string;
   capabilities?: ModelCapabilities;
+  /** 提供商级自定义请求头（同名覆盖默认头，`{{apiKey}}` 替换为密钥）。 */
+  headers?: HeaderMap;
 }
 
 /**
@@ -22,11 +25,13 @@ export class AnthropicProvider implements LLMProvider {
   private readonly apiKey: string;
   private readonly apiBase: string;
   private readonly capabilities: ModelCapabilities;
+  private readonly headers: Record<string, string>;
 
   constructor(opts: AnthropicOptions) {
     this.model = opts.model;
     this.apiKey = opts.apiKey;
     this.apiBase = (opts.apiBase || "https://api.anthropic.com").replace(/\/$/, "");
+    this.headers = opts.headers ?? {};
     this.capabilities =
       opts.capabilities ?? capabilitiesFor({ provider: "anthropic", modelId: opts.model, apiBase: opts.apiBase });
   }
@@ -54,12 +59,16 @@ export class AnthropicProvider implements LLMProvider {
   private async post(body: Record<string, unknown>, options: LLMChatOptions, stream: boolean): Promise<Response> {
     const res = await fetchWithTimeout(`${this.apiBase}/v1/messages`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: stream ? "text/event-stream" : "application/json",
-        "x-api-key": this.apiKey,
-        "anthropic-version": "2023-06-01",
-      },
+      headers: mergeHeaders(
+        {
+          "Content-Type": "application/json",
+          Accept: stream ? "text/event-stream" : "application/json",
+          "x-api-key": this.apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        this.headers,
+        this.apiKey,
+      ),
       body: JSON.stringify(body),
       signal: options.signal,
       timeoutMs: 120000,

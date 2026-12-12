@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { getDb } from "../index";
 import { newId, now } from "../../utils/id";
 import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
+import { parseHeaders, serializeHeaders, type HeaderMap } from "../../llm/headers";
 
 /**
  * 提供商级配置：把「名称 / API Base / API Key」从单个模型上抽出来独立存储。
@@ -15,6 +16,8 @@ export interface ProviderRecord {
   name: string;
   apiBase: string | null;
   apiKey: string | null;
+  /** 提供商级自定义请求头（`{{apiKey}}` 发请求时替换为密钥）。 */
+  headers: Record<string, string>;
   createdAt: number;
   updatedAt: number;
 }
@@ -25,6 +28,7 @@ function map(row: any): ProviderRecord {
     name: row.name,
     apiBase: row.api_base,
     apiKey: row.api_key,
+    headers: parseHeaders(row.headers),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -34,6 +38,7 @@ export interface ProviderInput {
   name: string;
   apiBase?: string | null;
   apiKey?: string | null;
+  headers?: HeaderMap;
 }
 
 export const providerRepo = {
@@ -65,14 +70,15 @@ export const providerRepo = {
     const ts = now();
     this.db()
       .prepare(
-        `INSERT INTO providers (id, name, api_base, api_key, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO providers (id, name, api_base, api_key, headers, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.name,
         input.apiBase ?? null,
         input.apiKey ? encryptSecret(input.apiKey) : null,
+        serializeHeaders(input.headers),
         ts,
         ts,
       );
@@ -88,11 +94,12 @@ export const providerRepo = {
         ? encryptSecret(input.apiKey)
         : current.apiKey;
     this.db()
-      .prepare(`UPDATE providers SET name = ?, api_base = ?, api_key = ?, updated_at = ? WHERE id = ?`)
+      .prepare(`UPDATE providers SET name = ?, api_base = ?, api_key = ?, headers = ?, updated_at = ? WHERE id = ?`)
       .run(
         input.name ?? current.name,
         input.apiBase !== undefined ? input.apiBase : current.apiBase,
         nextKey,
+        input.headers !== undefined ? serializeHeaders(input.headers) : serializeHeaders(current.headers),
         now(),
         id,
       );

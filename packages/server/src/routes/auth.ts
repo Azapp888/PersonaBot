@@ -7,11 +7,12 @@ import { verifyPassword } from "../utils/password";
 import { revokeToken } from "../utils/token-revocation";
 import { sysLog } from "../logging";
 
-// 登录限流（A-03）：**只统计失败**。
-// 旧实现把 hit() 放在口令校验之前，于是「尝试次数」= 「失败次数 + 成功次数」，
-// 10 次错误口令就能把管理员锁死 15 分钟，且锁定期间正确口令也一律 429（无解锁接口）。
-// 现在：先校验，失败才计数；账号维度窗口收紧到 60s，避免长时间锁死。
-const LOGIN_WINDOW_MS = numOr(process.env.LOGIN_RATE_WINDOW_MS, 15 * 60 * 1000);
+// 登录限流（A-03）：**只统计失败**，且 IP 与账号两个维度用同一量级的窗口。
+// 旧实现把 hit() 放在口令校验之前（成功也计数），并且 IP 窗口是 15 分钟：
+// 同一出口 IP 只要被打了 10 次错误口令，合法管理员就被连带锁 15 分钟，而返回的
+// Retry-After 又是 IP 维度的 900 秒，比真正生效的账号窗口长得多。
+// 现在：默认窗口都收敛到 60s，账号维度优先判定，两个维度的提示与生效窗口一致。
+const LOGIN_WINDOW_MS = numOr(process.env.LOGIN_RATE_WINDOW_MS, 60 * 1000);
 const LOGIN_MAX_FAILURES = numOr(process.env.LOGIN_RATE_MAX, 10);
 const ACCOUNT_LOCK_MS = numOr(process.env.LOGIN_LOCKOUT_MS, 60 * 1000);
 const ACCOUNT_MAX_FAILURES = numOr(process.env.LOGIN_RATE_MAX, 10);
@@ -49,17 +50,21 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const username = body?.username?.trim() ?? "";
     const password = body?.password ?? "";
 
-    // 锁定期间直接拒绝（这里查的是「已累计的失败次数」，不是本次尝试）
-    if (!loginLimiter.allowed(ip)) {
-      const retryAfter = Math.ceil(loginLimiter.retryAfterMs(ip) / 1000);
-      reply.header("Retry-After", String(retryAfter));
-      return reply.code(429).send({ error: "too_many_requests", message: "登录尝试过于频繁，请稍后再试" });
-    }
+    // A-03：**账号维度优先判定**。
+    // 旧顺序是先判 IP 再判账号：同一出口 IP（办公室 NAT、反代后所有请求同 IP）被
+    // 别人打满 10 次后，合法管理员会看到 IP 维度的 Retry-After: 900（15 分钟），
+    // 而真正该生效的是账号维度的 60 秒窗口 —— 提示与实际生效窗口不一致，人也跟着多等 14 分钟。
+    // 现在先答账号维度：命中时就返回账号窗口剩余时间（60s 级），窗口一过即可登录。
     if (username && !accountLimiter.allowed(username)) {
       const retryAfter = Math.ceil(accountLimiter.retryAfterMs(username) / 1000);
       reply.header("Retry-After", String(retryAfter));
       sysLog.warn("system", "同一账号登录尝试过于频繁", { stage: "auth" }, { username, ip });
       return reply.code(429).send({ error: "too_many_requests", message: "该账号登录尝试过于频繁，请稍后再试" });
+    }
+    if (!loginLimiter.allowed(ip)) {
+      const retryAfter = Math.ceil(loginLimiter.retryAfterMs(ip) / 1000);
+      reply.header("Retry-After", String(retryAfter));
+      return reply.code(429).send({ error: "too_many_requests", message: "登录尝试过于频繁，请稍后再试" });
     }
 
     const storedSecret = config.admin.passwordHash || config.admin.password;
