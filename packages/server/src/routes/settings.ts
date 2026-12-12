@@ -37,12 +37,12 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return present(settingsService.get());
   });
 
-  app.put("/api/settings", { preHandler: [app.authenticate] }, async (request) => {
+  app.put("/api/settings", { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, unknown>;
     const allowed = new Set(settingKeys());
     const patch: Record<string, unknown> = {};
     const rejected: string[] = [];
-    const invalid: string[] = [];
+    const invalid: Array<{ key: string; message: string }> = [];
 
     for (const [key, value] of Object.entries(body)) {
       // 字段白名单：未知键一律丢弃，避免任意字段落库污染后续版本
@@ -54,7 +54,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       if ((key === "paintingApiKey" || key === "githubToken") && !value) continue;
       const normalized = coerceSettingValue(key, value);
       if (normalized === null) {
-        invalid.push(key);
+        invalid.push({ key, message: `${key} 的值不合法` });
         continue;
       }
       if (URL_SETTING_KEYS.has(key) && normalized) {
@@ -62,14 +62,14 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
           // 这些地址会被服务端带上已保存的 API Key / Token 去请求，必须拒绝私网与内嵌凭据。
           patch[key] = assertHttpUrl(normalized, key, { allowPrivate: false });
         } catch {
-          invalid.push(key);
+          invalid.push({ key, message: `${key} 不是合法的公网 http/https 地址` });
           continue;
         }
       } else if (key === "timezone" && normalized) {
         // A-08：时区必须是合法 IANA 名，否则整条时间链路会拿不到偏移
         // （旧行为：Mars/Olympus 照收，之后 /api/system/time 里 timezone 与 utcOffsetMinutes 自相矛盾）。
         if (!isValidTimezone(normalized)) {
-          invalid.push(key);
+          invalid.push({ key, message: "时区不合法，请使用 IANA 名称，如 Asia/Shanghai" });
           continue;
         }
         patch[key] = normalized;
@@ -79,7 +79,26 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     }
 
     if (rejected.length) sysLog.warn("system", "设置写入被忽略：未知字段", { stage: "settings" }, { rejected });
-    if (invalid.length) sysLog.warn("system", "设置写入被忽略：类型或地址非法", { stage: "settings" }, { invalid });
+
+    // 非法值整批拒绝，一个字段都不写。
+    // 旧行为是 invalid.push 后 continue：该键被静默丢弃，其余字段照常落库并返回 200 ——
+    // 调用方以为保存成功（实测 PUT timezone:"Mars/Olympus" → 200，回读仍是旧值）。
+    // 选「整批拒绝」而不是「只拒非法键」：避免出现「返回 400 但别的字段已经写进去」的
+    // 更糟状态，让调用方能安全地原样重试整个表单。
+    if (invalid.length) {
+      sysLog.warn(
+        "system",
+        "设置写入被拒绝：存在非法值",
+        { stage: "settings" },
+        { invalid: invalid.map((i) => i.key) },
+      );
+      return reply.code(400).send({
+        error: "bad_request",
+        message: invalid[0].message,
+        invalid: invalid.map((i) => i.key),
+        details: invalid,
+      });
+    }
 
     const updated = settingsService.update(patch as Partial<AppSettings>);
     if (patch.skillUpdateCron) {
