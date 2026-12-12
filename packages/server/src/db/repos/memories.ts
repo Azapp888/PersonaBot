@@ -140,9 +140,12 @@ export const memoryRepo = {
       )
       .get(input.personaId, input.userId, input.type, input.sourceDate) as any;
     if (existing) {
+      // A-05：只更新内容，**不重写 created_at**。
+      // 旧实现每次 upsert 都把 created_at 刷成 now()，于是同一天重复点「日记忆」会让
+      // 该条记忆看起来「刚刚创建」，误导 listByTypeSince / 相关记忆的新鲜度排序。
       this.db()
-        .prepare(`UPDATE memories SET content = ?, created_at = ? WHERE id = ?`)
-        .run(input.content, now(), existing.id);
+        .prepare(`UPDATE memories SET content = ? WHERE id = ?`)
+        .run(input.content, existing.id);
       return map(this.db().prepare(`SELECT * FROM memories WHERE id = ?`).get(existing.id));
     }
     return this.create(input);

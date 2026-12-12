@@ -305,9 +305,10 @@ export function ConversationsPage() {
           <CardContent className="space-y-4 pt-4">
             <div className="border border-rule bg-ink/[0.02] p-3 text-sm">
               <div className="mb-1 flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
-                <span>滚动摘要</span>
-                <span>已摘要至第 {detail.summarizedUpto} 条</span>
-                {detail.updatedAt && <span>更新于 {formatDateTime(detail.updatedAt)}</span>}
+                <span>
+                  滚动摘要 · 已摘要至第 {detail.summarizedUpto} 条
+                  {detail.updatedAt ? ` · 更新于 ${formatDateTime(detail.updatedAt)}` : ""}
+                </span>
               </div>
               <p className="whitespace-pre-wrap break-words text-muted-foreground">
                 {detail.summary.trim() || "（暂无摘要）"}

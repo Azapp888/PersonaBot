@@ -342,6 +342,9 @@ export function MemoriesPage() {
               </Button>
             ))}
           </div>
+          <p className="text-[12px] leading-relaxed text-muted">
+            四个按钮都以「今天」为基准结算：日记忆＝今天，三日记忆＝最近 3 天，精简记忆＝最近两周，月记忆＝本月。
+          </p>
           <div className="border-t border-rule pt-3">
             <p className="mb-2 text-[12px] leading-relaxed text-muted">
               「按模板整理」会让 AI 把现有记忆文件与原子事实归位到固定记忆模板（基本资料 / 关系 / 约定 / 偏好 / 时间线 / 待办 / 注意事项），

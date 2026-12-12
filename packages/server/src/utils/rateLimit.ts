@@ -39,6 +39,13 @@ export class RateLimiter {
     return bucket.count <= this.max;
   }
 
+  /** 只查询是否仍在允许范围内，**不**增加计数（用于「先校验、失败才计数」的登录限流）。 */
+  allowed(key: string, now = Date.now()): boolean {
+    const bucket = this.buckets.get(key);
+    if (!bucket || bucket.resetAt <= now) return true;
+    return bucket.count <= this.max;
+  }
+
   /** 距离窗口重置的剩余毫秒数（用于 Retry-After）。 */
   retryAfterMs(key: string, now = Date.now()): number {
     const bucket = this.buckets.get(key);

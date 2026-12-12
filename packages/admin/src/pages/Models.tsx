@@ -214,7 +214,7 @@ export function ModelsPage() {
               title="刷新 models.dev 模型元数据（读图能力的第一手依据）"
             >
               <RefreshCw className={refreshingMeta ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
-              {meta?.ready ? `元数据 ${meta.models}` : "刷新元数据"}
+              {refreshingMeta ? "刷新中…" : meta?.ready ? `元数据 ${meta.models}` : "刷新元数据"}
             </Button>
             <Button size="sm" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" /> 新增提供商
@@ -296,9 +296,7 @@ function ProviderCard({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 font-mono text-[11px] text-muted">
-        <span>{group.models} 个模型</span>
-        <span>{enabledCount} 启用</span>
-        <span>{group.credentials} 个密钥</span>
+        <span>{group.models} 个模型 · {enabledCount} 启用 · {group.credentials} 个密钥</span>
         {group.visionModels > 0 && <span className="text-stamp">{group.visionModels} 支持读图</span>}
       </div>
       <div className="mt-3 flex items-center gap-1 border-t border-rule px-2 py-2">

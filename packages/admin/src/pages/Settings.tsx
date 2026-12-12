@@ -306,7 +306,7 @@ export function SettingsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="call-label">
-                  当前系统时间{serverOffset !== null ? `（${tzLabel(settings.timezone)} · ${offsetLabel(tick + serverOffset, settings.timezone)}）` : "（未校准，按本地时钟显示）"}
+                  当前系统时间 · {serverOffset !== null ? `${tzLabel(settings.timezone)} · ${offsetLabel(tick + serverOffset, settings.timezone)}` : "（未校准，按本地时钟显示）"}
                 </div>
                 <div className="mt-1 font-mono text-[20px] font-medium tabular-nums text-ink">
                   {formatClock(tick + (serverOffset ?? 0), settings.timezone)}

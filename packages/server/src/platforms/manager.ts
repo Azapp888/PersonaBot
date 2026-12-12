@@ -57,7 +57,19 @@ export class PlatformManager {
 
   private createAdapter(bot: Bot): PlatformAdapter {
     const onEvent: PlatformEventHandler = (b, e) => this.dispatch(b, e);
-    const onStatus = (status: PlatformStatus) => this.statuses.set(status.botId, status);
+    // A-15：状态从 connected → error 时补一条 warn。
+    // 旧实现只把 state/lastError 塞进内存 Map，日志里一片安静（实测假 token 建 Bot 后
+    // warn=0 error=0），运维只能靠状态接口才发现「Bot 起不来」。
+    const onStatus = (status: PlatformStatus) => {
+      const previous = this.statuses.get(status.botId);
+      this.statuses.set(status.botId, status);
+      if (status.state === "error" && previous?.state !== "error") {
+        logger.warn(
+          { botId: status.botId, platform: bot.platform, botName: bot.name, err: status.lastError ?? null },
+          "platform adapter entered error state",
+        );
+      }
+    };
     switch (bot.platform) {
       case "telegram":
         return new TelegramAdapter(bot, onEvent, onStatus);

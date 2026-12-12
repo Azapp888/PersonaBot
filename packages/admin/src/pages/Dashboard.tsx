@@ -38,7 +38,7 @@ function Figure({ value, label, sub }: { value: string; label: string; sub?: str
 function StatLine({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between border-b border-rule py-2 last:border-b-0">
-      <span className="text-[13px] text-muted">{label}</span>
+      <span className="text-[13px] text-muted">{label}：</span>
       <span className="font-mono text-[13px] tabular-nums text-ink">{value}</span>
     </div>
   );
@@ -261,8 +261,8 @@ export function DashboardPage() {
                   className="flex items-center justify-between border-b border-rule py-2.5 last:border-b-0"
                 >
                   <span className="text-[13px] text-ink">{w.name}</span>
-                  <div className="flex items-center gap-4 font-mono text-[11.5px] tabular-nums text-muted">
-                    <span>问题 {w.issueCount}</span>
+                  <div className="flex items-center gap-2 font-mono text-[11.5px] tabular-nums text-muted">
+                    <span>问题 {w.issueCount} · </span>
                     <span className={w.score >= 80 ? "text-location" : w.score >= 50 ? "text-stamp" : "text-ink"}>
                       {w.score} 分
                     </span>

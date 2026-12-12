@@ -3,8 +3,9 @@ import { memoryRepo } from "../db/repos/memories";
 import { settingsService } from "../settings/service";
 import { timeContextLine } from "../utils/clock";
 import { logger } from "../logger";
+import { sysLog } from "../logging";
 import { formatDate } from "../utils/id";
-import { truncate } from "../utils/json";
+import { truncate, extractJson } from "../utils/json";
 import type { ChatMessage, MemoryKind, Persona } from "../types";
 
 /**
@@ -85,22 +86,6 @@ export function shouldExtract(userText: string): boolean {
   return SIGNAL_WORDS.some((w) => text.includes(w));
 }
 
-function extractJson(raw: string): any | null {
-  const cleaned = raw.replace(/```json/gi, "```");
-  const segments = [raw, ...cleaned.split("```")];
-  for (const segment of segments) {
-    const start = segment.indexOf("{");
-    const end = segment.lastIndexOf("}");
-    if (start === -1 || end <= start) continue;
-    try {
-      return JSON.parse(segment.slice(start, end + 1));
-    } catch {
-      /* try next */
-    }
-  }
-  return null;
-}
-
 export interface RealtimeFact {
   text: string;
   importance: number;
@@ -143,7 +128,17 @@ export async function extractRealtimeFacts(
     const result = await provider.chat(messages, { temperature: 0.2, maxTokens: 600 });
     const parsed = extractJson(result.content);
     const list = Array.isArray(parsed?.facts) ? parsed.facts : [];
-    return list
+    if (!list.length) {
+      // A-14：零产出时留痕，否则「模型没理解 / 输出格式不对 / 真的没内容」三者无法区分。
+      // 这里用 debug 级别 + 只记长度，避免把用户原文写进日志。
+      sysLog.debug(
+        "memory",
+        "realtime fact extraction produced 0 facts",
+        { personaId: persona.id },
+        { outputChars: result.content.length, parsed: parsed !== null },
+      );
+    }
+    const facts = list
       .map((item: any) => {
         const text = String(item?.text ?? "").trim();
         const kind: MemoryKind = KINDS.includes(item?.kind) ? item.kind : "event";
@@ -154,6 +149,15 @@ export async function extractRealtimeFacts(
       .filter((f: RealtimeFact) => f.text.length >= 4)
       .filter((f: RealtimeFact) => f.kind !== "trivial")
       .slice(0, 3);
+    if (list.length && !facts.length) {
+      sysLog.debug(
+        "memory",
+        "realtime fact extraction dropped all candidates",
+        { personaId: persona.id },
+        { candidates: list.length },
+      );
+    }
+    return facts;
   } catch (err) {
     logger.warn({ personaId: persona.id, err: (err as Error).message }, "realtime fact extraction failed");
     return [];

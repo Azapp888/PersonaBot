@@ -6,6 +6,7 @@ import { settingsService } from "../settings/service";
 import { timeContextLine } from "../utils/clock";
 import { logger } from "../logger";
 import { addDays, formatDate } from "../utils/id";
+import { extractJson } from "../utils/json";
 
 const EXTRACT_SYSTEM = `你是一个用户画像分析助手。请根据聊天记录提取用户的习惯与特征。
 只输出 JSON，不要任何解释，格式如下：
@@ -79,8 +80,10 @@ export async function extractUserHabits(persona: Persona, userId: string): Promi
       { role: "user", content: `${timeContextLine(tz)}\n（请据此理解聊天记录中的相对时间与用户作息）\n\n${transcript}` },
     ];
     const result = await provider.chat(messages, { temperature: 0.2, maxTokens: 800 });
-    const jsonText = result.content.replace(/```json|```/g, "").trim();
-    const parsed = JSON.parse(jsonText) as Partial<UserHabits>;
+    // A-06：用共享的 extractJson 而不是裸 JSON.parse。
+    // 模型几乎总会在 JSON 前后加解释文字/代码围栏，裸 parse 必然抛错 →
+    // 画像永远只有 heuristic 兜底，且每轮都白花一次模型调用 + 刷一条 warn。
+    const parsed = (extractJson(result.content) ?? {}) as Partial<UserHabits>;
     // 模型输出不可信：字段类型必须逐个校验，缺省/畸形一律回退 heuristic。
     const habits = normalizeHabits(parsed, heuristic);
     profileRepo.updateHabits(persona.id, userId, habits);

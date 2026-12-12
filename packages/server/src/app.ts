@@ -60,7 +60,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   }
 
   // 基础安全响应头（等价于 helmet 的最小集合，避免引入额外依赖）
-  app.addHook("onSend", async (_request, reply, payload) => {
+  app.addHook("onSend", async (request, reply, payload) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("X-Frame-Options", "DENY");
     reply.header("Referrer-Policy", "no-referrer");
@@ -82,7 +82,12 @@ export async function buildApp(): Promise<FastifyInstance> {
         "frame-ancestors 'none'",
       ].join("; "),
     );
-    if (config.isProd) {
+    // HSTS 只在**实际是 https**（或强制 cookieSecure=true）时下发。
+    // 原来只判 isProd：明文 http 部署也会收到 HSTS，浏览器按 RFC 6797 直接忽略，
+    // 但语义上是错的（且会误导排障）。开关与 COOKIE_SECURE 保持一致。
+    const httpsRequest = request.protocol === "https";
+    const hstsEnabled = config.admin.cookieSecure === true || (config.admin.cookieSecure === "auto" && httpsRequest);
+    if (hstsEnabled) {
       reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     }
     return payload;
@@ -137,11 +142,24 @@ export async function buildApp(): Promise<FastifyInstance> {
   const adminDist = findAdminDist();
   if (adminDist) {
     const fastifyStatic = require("@fastify/static");
-    await app.register(fastifyStatic, { root: adminDist, wildcard: false });
+    // 用 wildcard: true（@fastify/static 默认值）而不是 false。
+    //
+    // wildcard:false 只在**注册那一刻**为已存在的文件建路由，之后 pnpm build 生成的新 hash
+    // 产物（如 index-XXXX.js）没有路由 → 落到 notFound 兜底 → 返回 index.html。
+    // 浏览器拿 HTML 当 JS 解析 → "Unexpected token '<'" → 整页白屏，且不重启进程永远好不了。
+    // wildcard:true 由插件按请求读磁盘（内部 send 会做 root 逃逸检查），运行期新增文件立即可取。
+    await app.register(fastifyStatic, { root: adminDist, wildcard: true });
     app.setNotFoundHandler((request, reply) => {
-      if (request.raw.url && request.raw.url.startsWith("/api")) {
+      const url = request.raw.url ?? "/";
+      if (url.startsWith("/api")) {
         return reply.code(404).send({ error: "not_found" });
       }
+      // 静态资源找不到时必须给 404，不能伪装成 200 + index.html。
+      // 否则浏览器把 HTML 当脚本/样式解析，报错信息与真实原因（文件不存在）完全对不上。
+      if (isStaticAssetRequest(url, request.headers.accept)) {
+        return reply.code(404).send({ error: "not_found" });
+      }
+      // 其余路径是前端路由（SPA 深链刷新），回 index.html 让前端自己渲染。
       return (reply as any).sendFile("index.html");
     });
     logger.info({ adminDist }, "serving admin frontend");
@@ -150,4 +168,38 @@ export async function buildApp(): Promise<FastifyInstance> {
   }
 
   return app;
+}
+
+/** 常见静态资源扩展名（命中即视为「资源请求」，缺失时必须是 404）。 */
+const STATIC_EXTENSIONS = new Set([
+  ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".svg", ".ico",
+  ".gif", ".webp", ".woff", ".woff2", ".ttf", ".eot",
+]);
+
+/**
+ * 判断一个请求是否「在要静态资源」。
+ *
+ * 规则：
+ * - `/assets/` 前缀：一律算资源（Vite 产物都在这里，含 `.json`）；
+ * - 其余路径按扩展名判断（`.js/.css/.png/...`）。
+ *
+ * 仅用于 notFound 兜底里决定「404 还是 index.html」，不参与文件解析，
+ * 因此即使判断错了也不会造成越权读取——真正的读写仍由 @fastify/static 在 dist 根内完成。
+ */
+export function isStaticAssetRequest(url: string, accept?: string): boolean {
+  const pathname = url.split("?")[0].split("#")[0];
+  if (pathname.startsWith("/assets/")) return true;
+  // 点开头的路径段（`.env`、`.git/config` 之类）一律不当 SPA 路由。
+  // 这同时兜住了 /assets/../../.env 被 HTTP 层归一化成 /.env 的情况：
+  // 不泄露内容，也不再回 index.html 200（否则扫描器会误以为文件存在）。
+  if (pathname.split("/").some((seg) => seg.startsWith(".") && seg !== "." && seg !== "..")) return true;
+  // 明确只要数据/脚本、不接受 HTML 的请求，不该拿到 index.html。
+  // 放在扩展名判断之前：像 /rpc（无扩展名）也可能是要 JSON 的调用。
+  if (accept && !accept.includes("text/html") && !accept.includes("*/*")) return true;
+  const dot = pathname.lastIndexOf(".");
+  if (dot === -1) return false;
+  const ext = pathname.slice(dot).toLowerCase();
+  if (STATIC_EXTENSIONS.has(ext)) return true;
+  // .json 只在 /assets 下算资源；顶层 /manifest.json 之类仍交给 SPA 兜底（上面已处理 /assets/）
+  return false;
 }

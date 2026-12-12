@@ -353,7 +353,7 @@ export function LogsPage() {
               {events.items.map((e) => (
                 <div key={e.id} className="px-4 py-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[11px] text-muted">{formatDateTime(e.time)}</span>
+                    <span className="font-mono text-[11px] text-muted">{formatDateTime(e.time)} ·</span>
                     <Badge variant={LEVEL_VARIANTS[e.level]}>{e.level}</Badge>
                     <Badge variant="secondary">{CATEGORY_LABELS[e.category] ?? e.category}</Badge>
                     {e.stage && <span className="font-mono text-[11px] text-muted">{e.stage}</span>}

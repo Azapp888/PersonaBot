@@ -67,12 +67,31 @@ export function resolveIanaTimezone(timeZone?: string): string | undefined {
   }
 }
 
-function offsetMinutes(ts: number, timeZone?: string): number {
+/**
+ * 时区是否合法（交给 Intl 判定）。非法时区不该进入展示链路。
+ * 与 routes/settings.ts 的校验共用同一判定，避免一处接受、一处回退。
+ */
+function tzValid(tz: string | undefined): boolean {
+  if (!tz) return true;
   try {
-    const dtf = new Intl.DateTimeFormat("en-US", { timeZone: normalizeTz(timeZone), timeZoneName: "longOffset" });
+    new Intl.DateTimeFormat("en-US", { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function offsetMinutes(ts: number, timeZone?: string): number {
+  // A-08：与 zoned() 保持同一回退口径。
+  // 旧实现解析失败就 return 0，而 zoned() 会回退到服务器本地时区 →
+  // 同一个响应里可能出现 timezone:"Asia/Shanghai" 却 utcOffsetMinutes:0 的自相矛盾。
+  const requested = normalizeTz(timeZone);
+  const tz = tzValid(requested) ? requested : undefined;
+  try {
+    const dtf = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" });
     const name = dtf.formatToParts(new Date(ts)).find((p) => p.type === "timeZoneName")?.value ?? "GMT";
     const m = /GMT([+-])(\d{1,2})(?::?(\d{2}))?/.exec(name);
-    if (!m) return 0;
+    if (!m) return 0; // GMT+0（UTC）也匹配不到符号位，这里 0 是正确的
     return (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] ?? 0));
   } catch {
     return 0;

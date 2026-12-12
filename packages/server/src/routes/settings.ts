@@ -10,6 +10,22 @@ import type { AppSettings } from "../types";
 /** 需要按 URL 校验的设置项。 */
 const URL_SETTING_KEYS = new Set(["paintingApiBase", "updateRepoUrl", "skillRepoUrl"]);
 
+/**
+ * 时区是否可被 Intl 接受（也接受 "server"/"system"/"local" 这类跟随服务器的别名）。
+ * 用一次真实格式化来判定，避免自己维护 IANA 列表。
+ */
+export function isValidTimezone(value: string): boolean {
+  const v = value.trim();
+  if (!v) return false;
+  if (v === "server" || v === "system" || v === "local") return true;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: v }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 对外呈现设置：剔除敏感字段明文，只保留 *Set 标记。 */
 function present(settings: AppSettings) {
   const { paintingApiKey, githubToken, ...rest } = settings;
@@ -49,6 +65,14 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
           invalid.push(key);
           continue;
         }
+      } else if (key === "timezone" && normalized) {
+        // A-08：时区必须是合法 IANA 名，否则整条时间链路会拿不到偏移
+        // （旧行为：Mars/Olympus 照收，之后 /api/system/time 里 timezone 与 utcOffsetMinutes 自相矛盾）。
+        if (!isValidTimezone(normalized)) {
+          invalid.push(key);
+          continue;
+        }
+        patch[key] = normalized;
       } else {
         patch[key] = normalized;
       }

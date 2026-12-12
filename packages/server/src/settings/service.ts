@@ -78,13 +78,52 @@ export function settingKeys(): string[] {
   return Object.keys(defaultSettings());
 }
 
+/**
+ * 数值型设置的允许区间（A-07）。
+ *
+ * 之前只校验「是有限数」，于是 `dailyMessageHour=99/-1`、`tokenDailyBudget=-100`、
+ * `conversationMaxMessages=-5`、`agentShellTimeoutMs=-1`、`memoryCoreImportance=1e9`
+ * 全都能落库并被下游当真——负的条数/超时没有任何语义。
+ */
+const NUMBER_RANGES: Record<string, { min: number; max: number }> = {
+  dailyMessageHour: { min: 0, max: 23 },
+  scheduleGenerateHour: { min: 0, max: 23 },
+  dailyMessageMaxPerDay: { min: 0, max: 100 },
+  dailyMessageMinGapMinutes: { min: 0, max: 24 * 60 },
+  paintingGlobalDailyLimit: { min: 0, max: 10_000 },
+  paintingPersonaDailyLimit: { min: 0, max: 10_000 },
+  messageDebounceMs: { min: 0, max: 60_000 },
+  splitMaxMessages: { min: 1, max: 20 },
+  contextRecentRounds: { min: 1, max: 200 },
+  conversationMaxMessages: { min: 10, max: 10_000 },
+  memoryInjectConversationLimit: { min: 1, max: 500 },
+  fileMaxBytes: { min: 1024, max: 100_000_000 },
+  agentShellTimeoutMs: { min: 1000, max: 600_000 },
+  agentShellMaxOutputChars: { min: 200, max: 100_000 },
+  memoryDailyRetainDays: { min: 1, max: 365 },
+  memoryCoreImportance: { min: 1, max: 10 },
+  memoryCoreMaxFacts: { min: 1, max: 1000 },
+  memoryFileMaxBytes: { min: 256, max: 1_000_000 },
+  tokenDailyBudget: { min: 0, max: 1_000_000_000 },
+  adminPort: { min: 1, max: 65_535 },
+};
+
+/** 把数值夹到允许区间；没有区间定义的原样返回。 */
+export function clampSettingNumber(key: string, value: number): number {
+  const range = NUMBER_RANGES[key];
+  if (!range) return value;
+  return Math.min(range.max, Math.max(range.min, value));
+}
+
 /** 字段类型校验：按默认值的类型判断，拒绝把对象/数组塞进标量配置。 */
 export function coerceSettingValue(key: string, value: unknown): string | null {
   if (!(settingKeys() as string[]).includes(key)) return null;
   const fallback = (defaultSettings() as any)[key];
   if (typeof fallback === "number") {
     const n = typeof value === "number" ? value : Number(value);
-    return Number.isFinite(n) ? String(n) : null;
+    if (!Number.isFinite(n)) return null;
+    // A-07：越界值直接 clamp 到边界（而不是静默保存一个负数）
+    return String(clampSettingNumber(key, n));
   }
   if (typeof fallback === "boolean") {
     if (typeof value === "boolean") return value ? "true" : "false";
@@ -100,7 +139,8 @@ function coerce<K extends SettingKey>(key: K, raw: string): AppSettings[K] {
   const fallback = defaultSettings()[key];
   if (typeof fallback === "number") {
     const n = Number(raw);
-    return (Number.isFinite(n) ? n : fallback) as AppSettings[K];
+    // 历史库里可能已经存了越界值，读取时同样夹一次，避免下游拿到 -5
+    return (Number.isFinite(n) ? clampSettingNumber(key, n) : fallback) as AppSettings[K];
   }
   if (typeof fallback === "boolean") {
     return (raw === "true" || raw === "1") as AppSettings[K];

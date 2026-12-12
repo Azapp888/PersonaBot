@@ -84,6 +84,16 @@ export const config = {
     passwordHash: str("ADMIN_PASSWORD_HASH", ""),
     jwtSecret: str("JWT_SECRET", DEFAULT_JWT_SECRET),
     tokenTtl: str("JWT_TTL", "7d"),
+    /**
+     * Cookie 的 Secure 属性策略：
+     * - auto（默认）：按**本次请求的实际协议**决定（request.protocol，受 TRUST_PROXY 约束）
+     * - true / false：强制开启 / 关闭
+     *
+     * 旧实现是 `secure: isProd`：production + 明文 HTTP（docker-compose 默认组合）时
+     * 浏览器不会回传 Secure cookie，于是登录 200 之后所有请求 401。
+     * 这里不能简单改成 `false`——那会在 https 部署下丢掉 Secure 语义。
+     */
+    cookieSecure: parseCookieSecure(str("COOKIE_SECURE", "auto")),
   },
 
   encryptionKey: str("ENCRYPTION_KEY", DEFAULT_ENCRYPTION_KEY),
@@ -178,6 +188,14 @@ export const config = {
     tokenBudgetFallbackModelId: str("TOKEN_BUDGET_FALLBACK_MODEL_ID", ""),
   },
 };
+
+/** 解析 COOKIE_SECURE：auto（默认，按请求协议）/ true / false。 */
+export function parseCookieSecure(raw: string): "auto" | boolean {
+  const v = raw.trim().toLowerCase();
+  if (v === "true" || v === "1" || v === "yes") return true;
+  if (v === "false" || v === "0" || v === "no") return false;
+  return "auto";
+}
 
 export function ensureRuntimeDirs(): void {
   for (const dir of [config.dataDir, config.logDir]) {

@@ -33,6 +33,26 @@ function invalidPathIds(personaId: string | undefined, userId: string | undefine
   }
 }
 
+/**
+ * 解析手动触发的 date 参数（YYYY-MM-DD）。
+ * 返回 Date 表示指定日期；null 表示未传（调用方决定默认值）；"invalid" 表示格式非法。
+ *
+ * 用本地时区构造 00:00，与 generateDailyMemory 内部 setHours(0,0,0,0) 的口径一致。
+ */
+export function parseTriggerDate(raw: unknown): Date | null | "invalid" {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string") return "invalid";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (!m) return "invalid";
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(year, month - 1, day);
+  // 拒绝 2026-02-31 这类会被 Date 自动进位的日期
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return "invalid";
+  return d;
+}
+
 export async function memoryRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/memories", { preHandler: [app.authenticate] }, async (request, reply) => {
     const { personaId, userId } = request.query as { personaId?: string; userId?: string };
@@ -96,7 +116,9 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/memories/trigger", { preHandler: [app.authenticate] }, async (request, reply) => {
-    const body = request.body as { personaId?: string; userId?: string; type?: MemoryType } | undefined;
+    const body = request.body as
+      | { personaId?: string; userId?: string; type?: MemoryType; date?: string }
+      | undefined;
     if (!body?.personaId || !body?.userId) {
       return reply.code(400).send({ error: "bad_request", message: "personaId/userId 必填" });
     }
@@ -105,8 +127,16 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
     const persona = personaRepo.find(body.personaId);
     if (!persona) return reply.code(404).send({ error: "not_found" });
     const type = body.type ?? "daily";
+    // 手动触发时的日记忆日期窗口：
+    // - 显式传 date（YYYY-MM-DD）→ 那天
+    // - 不传 → **今天**（手动按钮的语义是「把当前的对话总结掉」，不是「结算昨天」）
+    // 注意：cron 自动总结仍然显式传 addDays(new Date(), -1)（scheduler.ts:46），不受这里影响。
+    const parsedDate = parseTriggerDate(body.date);
+    if (parsedDate === "invalid") {
+      return reply.code(400).send({ error: "bad_request", message: "date 必须是 YYYY-MM-DD" });
+    }
     let content: string | null = null;
-    if (type === "daily") content = await generateDailyMemory(persona, body.userId);
+    if (type === "daily") content = await generateDailyMemory(persona, body.userId, parsedDate ?? new Date());
     else if (type === "three_day") content = await generateThreeDayMemory(persona, body.userId);
     else if (type === "biweekly") content = await generateBiweeklyMemory(persona, body.userId);
     else content = await generateMonthlyMemory(persona, body.userId);

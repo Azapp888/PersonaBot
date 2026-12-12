@@ -73,6 +73,57 @@ function resolveFields(body: any, existing?: Bot): ResolvedFields {
   };
 }
 
+/** A-09：名称 trim 后非空且 ≤64（与角色名一致）。旧实现只判 falsy，"   " 与 300 字符都能存。 */
+export function validateBotName(raw: unknown): string | null {
+  if (typeof raw !== "string") return "Bot 名称必填";
+  const name = raw.trim();
+  if (!name) return "Bot 名称必填";
+  if (name.length > 64) return "Bot 名称过长（上限 64 字符）";
+  return null;
+}
+
+/** A-09：非法 platform 必须明确报错，而不是静默回退成 qq 再报「AppID 必填」。 */
+export function validatePlatformField(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null; // 创建时缺失仍由必填项校验兜住
+  if (typeof raw !== "string") return "platform 必须是字符串";
+  if (!isBotPlatform(raw)) return `不支持的平台：${raw}`;
+  return null;
+}
+
+/** A-09：appId/clientSecret 必须是字符串（旧实现传对象也放行并标成"已配置"）。 */
+export function validateSecretFields(body: any): string | null {
+  for (const key of ["appId", "clientSecret"] as const) {
+    const value = body?.[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string") return `${key} 必须是字符串`;
+  }
+  const fields = body?.fields;
+  if (fields && typeof fields === "object") {
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined || value === null) continue;
+      if (typeof value !== "string") return `fields.${key} 必须是字符串`;
+    }
+  }
+  return null;
+}
+
+/** A-09：personaId 非空时必须指向真实角色。 */
+export function validatePersonaRef(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw !== "string") return "personaId 必须是字符串";
+  if (!personaRepo.find(raw)) return "绑定的角色不存在";
+  return null;
+}
+
+/** A-09：proactiveMaxMessages 限 1–10（负数/0/999999 都没有语义）。 */
+export function validateProactiveMax(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(n)) return "proactiveMaxMessages 必须是整数";
+  if (n < 1 || n > 10) return "proactiveMaxMessages 必须在 1–10 之间";
+  return null;
+}
+
 function missingField(platform: BotPlatform, fields: ResolvedFields, isCreate: boolean, existing?: Bot): string | null {
   const meta = getPlatformMeta(platform);
   for (const field of meta.fields) {
@@ -119,15 +170,32 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/bots", { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = request.body as any;
-    if (!body?.name) {
-      return reply.code(400).send({ error: "bad_request", message: "Bot 名称必填" });
+    const nameError = validateBotName(body?.name);
+    if (nameError) {
+      return reply.code(400).send({ error: "bad_request", message: nameError });
+    }
+    const platformError = validatePlatformField(body?.platform);
+    if (platformError) {
+      return reply.code(400).send({ error: "bad_request", message: platformError });
+    }
+    const secretTypeError = validateSecretFields(body);
+    if (secretTypeError) {
+      return reply.code(400).send({ error: "bad_request", message: secretTypeError });
     }
     const fields = resolveFields(body);
     const missing = missingField(fields.platform, fields, true);
     if (missing) return reply.code(400).send({ error: "bad_request", message: missing });
+    const personaError = validatePersonaRef(body.personaId);
+    if (personaError) {
+      return reply.code(400).send({ error: "bad_request", message: personaError });
+    }
+    const proactiveError = validateProactiveMax(body.proactiveMaxMessages);
+    if (proactiveError) {
+      return reply.code(400).send({ error: "bad_request", message: proactiveError });
+    }
 
     const bot = botRepo.create({
-      name: body.name,
+      name: String(body.name).trim(),
       platform: fields.platform,
       appId: fields.appId,
       clientSecret: fields.clientSecret,
@@ -206,7 +274,19 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
     invalidateToken(id);
     auditFromRequest(request, "bot.restart", id, { name: bot.name, platform: bot.platform });
     await platformManager.restartBot(bot);
-    return { ok: true };
+    // A-15：返回真实结果而不是无条件的 ok:true。
+    // 旧实现对已处于 error 的 Bot 也回 {ok:true}，管理员会误以为重启生效。
+    const status = platformManager.getStatuses().find((s) => s.botId === id);
+    const state = status?.state ?? (bot.enabled ? "stopped" : "disabled");
+    if (state === "error") {
+      return reply.code(502).send({
+        ok: false,
+        gatewayState: state,
+        lastError: status?.lastError ?? null,
+        message: "重启后适配器仍处于错误状态",
+      });
+    }
+    return { ok: true, gatewayState: state };
   });
 
   app.delete("/api/bots/:id", { preHandler: [app.authenticate] }, async (request, reply) => {

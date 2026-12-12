@@ -1,6 +1,8 @@
 import { resolveProviderForPersona } from "../llm/factory";
 import { memoryRepo } from "../db/repos/memories";
-import { MEMORY_FILE_NAMES, readMemoryFile, writeMemoryFile } from "./service";
+import { MEMORY_FILE_NAMES, memoryDirPath, readMemoryFile, writeMemoryFile } from "./service";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { settingsService } from "../settings/service";
 import { timeContextLine } from "../utils/clock";
 import { logger } from "../logger";
@@ -96,12 +98,18 @@ export async function reorganizeMemoryWithTemplate(
   }
 
   if (!parts.length) {
-    return {
-      name: target,
-      content: MEMORY_TEMPLATE,
-      preview: true,
-      sources,
-    };
+    // A-04：空素材时也要尊重调用方的 preview 意图。
+    // 旧实现无论 preview 传什么都返回 preview:true，前端点「写入」拿到的仍是预览，
+    // 于是陷入「点写入 → 还是预览」的循环。
+    if (opts.preview) {
+      return {
+        name: target,
+        content: MEMORY_TEMPLATE,
+        preview: true,
+        sources,
+      };
+    }
+    throw new Error("没有可用于整理模板的记忆素材（请先生成记忆，或选择「预览」）");
   }
 
   const settings = settingsService.get();
@@ -133,7 +141,45 @@ export async function reorganizeMemoryWithTemplate(
     return { name: target, content, preview: true, sources };
   }
 
+  // A-13：写入前必须校验模型确实按 7 栏目模板输出。
+  // 旧实现只判空，于是模型回显一句 151 字的文本就能把整份 1790 字的 MEMORY.md 覆盖掉，
+  // 并把 userEdited 置 true 导致自动生成永久停止——全程 200、无任何告警。
+  const missing = missingTemplateSections(content);
+  if (missing.length) {
+    logger.warn(
+      { personaId: persona.id, userId, missing, length: content.length },
+      "template reorganize output rejected: missing required sections",
+    );
+    throw new Error(`模型输出缺少必要栏目（${missing.join("、")}），已拒绝写入以免覆盖现有档案`);
+  }
+
+  // 写盘前留一份旧内容，便于覆盖后回滚（同目录 MEMORY.md.bak）
+  const before = readMemoryFile(persona.id, userId, target);
+  if (before && before.trim()) {
+    try {
+      writeFileSync(join(memoryDirPath(persona.id, userId), `${target}.bak`), before, "utf8");
+    } catch (err) {
+      logger.warn({ personaId: persona.id, err: (err as Error).message }, "memory backup write failed, continue");
+    }
+  }
+
   writeMemoryFile(persona, userId, target, content);
   logger.info({ personaId: persona.id, userId, sources: sources.length }, "memory files reorganized with template");
   return { name: target, content, preview: false, sources };
+}
+
+/** 模板要求的栏目标题（按顺序）。 */
+const TEMPLATE_SECTIONS = [
+  "## 一、基本资料",
+  "## 二、关系定位",
+  "## 三、重要约定与承诺",
+  "## 四、偏好与习惯",
+  "## 五、重要事件时间线",
+  "## 六、待办与未完成事项",
+  "## 七、沟通注意事项",
+];
+
+/** 返回模型输出里缺失的栏目标题（空数组 = 结构合法）。 */
+export function missingTemplateSections(content: string): string[] {
+  return TEMPLATE_SECTIONS.filter((heading) => !content.includes(heading));
 }

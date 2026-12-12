@@ -192,7 +192,7 @@ export function PersonasPage() {
                 {p.avatar ? (
                   <img src={p.avatar} alt={p.name} className="h-10 w-10 rounded-full object-cover" />
                 ) : (
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full border border-stamp/40 font-display text-[15px] text-stamp">
+                  <div aria-hidden="true" className="flex h-10 w-10 items-center justify-center rounded-full border border-stamp/40 font-display text-[15px] text-stamp">
                     {p.name.slice(0, 1)}
                   </div>
                 )}

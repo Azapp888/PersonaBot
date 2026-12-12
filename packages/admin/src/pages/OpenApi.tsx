@@ -99,7 +99,7 @@ export function OpenApiPage() {
             调用方无需指定身份。每个用户独立拥有自己的会话与记忆，一台服务器即可服务多个用户。
           </p>
           <pre className="overflow-x-auto border border-rule bg-field px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink">
-{`curl -X POST http://<你的服务器>:3000/api/v1/chat \\
+{`curl -X POST http://${window.location.host}/api/v1/chat \\
   -H "Authorization: Bearer pb_xxxxxxxx" \\
   -H "Content-Type: application/json" \\
   -d '{"message":"今天有点累"}'`}

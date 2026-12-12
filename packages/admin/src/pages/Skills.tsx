@@ -65,7 +65,7 @@ export function SkillsPage() {
     setSyncing(true);
     try {
       const res = await api.syncSkills(repoUrl || undefined, token || undefined);
-      push(res.updated > 0 ? `同步完成，更新 ${res.updated} 个技能` : `未更新，错误：${res.errors.join("; ")}`, res.updated > 0 ? "success" : "error");
+      push(res.updated > 0 ? `同步完成，更新 ${res.updated} 个技能` : "同步失败：请检查仓库地址与 Token（详细原因见运行日志）", res.updated > 0 ? "success" : "error");
       await load();
     } catch (err) {
       push((err as Error).message || "同步失败", "error");
@@ -83,11 +83,11 @@ export function SkillsPage() {
         <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-4">
           <div className="md:col-span-2">
             <Label>仓库地址</Label>
-            <Input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/user/skills-repo" />
+            <Input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/user/skills-repo" autoComplete="off" name="pb-skill-repo" spellCheck={false} />
           </div>
           <div>
             <Label>访问 Token（私有仓库可选）</Label>
-            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ghp_..." />
+            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ghp_..." autoComplete="new-password" name="pb-skill-token" spellCheck={false} />
           </div>
           <div className="flex items-end">
             <Button onClick={sync} disabled={syncing} className="w-full">

@@ -23,14 +23,23 @@ function messageText(message: ChatMessage): string {
 /**
  * 解析消息下标：必须是 >= 0 的整数。
  *
- * 旧实现只判断 `index == null`，于是 `"abc"` / NaN 会一路传到 repo：
- * `slice(NaN)` 等价于 `slice(0)` → 整段会话被清空，属于不可撤销的数据丢失。
+ * 两次踩坑都要防住：
+ * 1. 最初只判 `index == null`，`"abc"`/NaN 传到 repo 后 `slice(NaN)` = `slice(0)` → 整段会话被清空；
+ * 2. 后来改成 `Number(raw)` 宽松强转，又把 `null`/`false`（→0）、`[2]`（→2）、`"0x2"`（→2）
+ *    全部放行并且真的删掉了消息。
+ * 因此这里**先判类型**：只接受数字，或纯十进制数字串（拒绝 null/布尔/数组/对象/十六进制/小数）。
  */
-function parseMessageIndex(raw: unknown): number | null {
-  if (typeof raw === "string" && raw.trim() === "") return null;
-  const n = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isInteger(n) || n < 0) return null;
-  return n;
+export function parseMessageIndex(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null; // ""/"abc"/"2.5"/"0x2"/"-1" 一律拒绝
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  return null; // null / false / true / [] / {} 一律拒绝
 }
 
 /** 删除消息后让滚动摘要失效，避免下标错位。 */

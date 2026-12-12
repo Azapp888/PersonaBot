@@ -28,7 +28,13 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
     reply: { code: (n: number) => { send: (body: unknown) => unknown } },
   ): unknown | null {
     const user = appUserRepo.findByExternalId(client.userId);
-    if (user && user.enabled === false) {
+    // A-16：`app_users` 里没有这行也要拒绝。
+    // 旧实现写成 `if (user && user.enabled === false)`：老库/删行后的 Key 直接短路放行，
+    // 而删行正是管理员「撤销某用户」的手段之一。
+    if (!user) {
+      return reply.code(403).send({ error: "forbidden", message: "该 API Key 绑定的用户不存在，请联系管理员" });
+    }
+    if (user.enabled === false) {
       return reply.code(403).send({ error: "forbidden", message: "该用户已被停用，请联系管理员" });
     }
     return null;
@@ -45,7 +51,8 @@ export async function openApiRoutes(app: FastifyInstance): Promise<void> {
       user: {
         id: client.userId,
         displayName: user?.displayName ?? "",
-        enabled: user?.enabled ?? true,
+        // 用户行缺失时不再谎报 enabled:true
+        enabled: user ? user.enabled !== false : false,
       },
     };
   });

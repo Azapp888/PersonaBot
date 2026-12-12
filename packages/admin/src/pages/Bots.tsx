@@ -203,7 +203,7 @@ export function BotsPage() {
               <div key={platform.id} className="bg-panel p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center border border-rule font-mono text-[10px] text-ink">
+                    <span aria-hidden="true" className="flex h-7 w-7 items-center justify-center border border-rule font-mono text-[10px] text-ink">
                       {platform.short}
                     </span>
                     <span className="text-[13px] font-medium text-ink">{platform.label}</span>

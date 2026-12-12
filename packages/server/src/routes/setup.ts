@@ -21,7 +21,16 @@ export async function setupRoutes(app: FastifyInstance): Promise<void> {
   // 幂等：首次进入引导时把状态固化为 pending，避免「刚启用模型就被判定已完成」。
   app.post("/api/setup/begin", { preHandler: [app.authenticate] }, async () => setupService.begin());
 
-  app.post("/api/setup/complete", { preHandler: [app.authenticate] }, async () => {
+  app.post("/api/setup/complete", { preHandler: [app.authenticate] }, async (_request, reply) => {
+    // A-16：一个模型都没启用就「完成引导」会把引导永久关掉（probe 之后恒 true），
+    // 而 begin() 无法把 done 改回 pending —— 空库误点就再也回不到引导页。
+    const before = setupService.status();
+    if (before.counts.modelsEnabled === 0) {
+      return reply.code(400).send({
+        error: "bad_request",
+        message: "还没有启用任何模型，无法完成初始化引导",
+      });
+    }
     const status = setupService.complete();
     sysLog.info(
       "system",

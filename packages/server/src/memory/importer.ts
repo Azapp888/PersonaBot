@@ -114,11 +114,34 @@ export async function analyzeImportedText(
         });
       }
     } else {
-      entries.push({ sourceDate: formatDate(new Date()), content: truncate(piece, 1500) });
+      // A-12：模型没给 JSON 时不能只留 1500 字就把其余丢掉。
+      // 旧实现 `truncate(piece, 1500)`：12129 字输入只落库 1606 字（丢 86%）却仍返回 ok:true。
+      // 现在按 1500 字切片，一片一条记忆，保证原文完整落库。
+      const today = formatDate(new Date());
+      for (const chunk of splitIntoChunks(piece, 1500)) {
+        entries.push({ sourceDate: today, content: chunk });
+      }
     }
   }
 
   return entries;
+}
+
+/** 把长文本按上限切成多片（按字符数，尽量在换行处断开）。 */
+export function splitIntoChunks(text: string, maxChars: number): string[] {
+  const source = text.trim();
+  if (!source) return [];
+  if (source.length <= maxChars) return [source];
+  const chunks: string[] = [];
+  let rest = source;
+  while (rest.length > maxChars) {
+    let cut = rest.lastIndexOf("\n", maxChars);
+    if (cut < maxChars * 0.5) cut = maxChars;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks.filter(Boolean);
 }
 
 /** 将解析结果写入记忆表（type=imported，可累积多条）。 */
