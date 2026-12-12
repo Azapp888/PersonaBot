@@ -129,6 +129,9 @@ const CATEGORIES: SystemLogCategory[] = [
   "memory_file",
   "proactive",
   "system",
+  // 审计日志（audit/log.ts 写入）：漏在白名单外会让「按类别=audit 查安全事件」被当成非法值丢弃，
+  // 退化成「全部类别」，安全追查等于失效。
+  "audit",
 ];
 
 function parseEventFilter(query: Record<string, unknown>): SystemLogFilter {
@@ -201,16 +204,46 @@ export function redactEventDetail(raw: unknown): string | null {
   }
 }
 
+/**
+ * 承载「用户原文 / 模型原文」的字段名：读取历史日志时一律只保留长度。
+ *
+ * 之前只枚举了 content / reply / systemPrompt，漏掉了 message-pipeline 每轮写入的
+ * `detail.userText`——日志页因此仍是「读取全部聊天原文」的旁路（V-08 实质未修好）。
+ * 这里是只读脱敏层，新增写日志处若引入新的原文字段，务必同步加到这里。
+ */
+const SENSITIVE_TEXT_KEYS = new Set([
+  "content",
+  "reply",
+  "systemPrompt",
+  "userText",
+  "prompt",
+  "text",
+  "transcript",
+  "delta",
+]);
+
 function redactValue(value: any): any {
   if (Array.isArray(value)) return value.map(redactValue);
   if (!value || typeof value !== "object") return value;
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(value)) {
-    if ((key === "content" || key === "reply" || key === "systemPrompt") && typeof val === "string") {
-      out[`${key}Chars`] = val.length;
-    } else {
-      out[key] = redactValue(val);
+    if (SENSITIVE_TEXT_KEYS.has(key)) {
+      if (typeof val === "string") {
+        out[`${key}Chars`] = val.length;
+        continue;
+      }
+      // 数组包裹的原文同样要脱敏：旧实现只在 typeof === "string" 时处理，
+      // 于是 {text:["用户原话"]} 这种形态会掉进递归，而字符串元素被原样返回 → 泄漏。
+      if (Array.isArray(val) && val.every((x) => typeof x === "string")) {
+        out[key] = {
+          count: val.length,
+          chars: (val as string[]).reduce((sum, x) => sum + x.length, 0),
+        };
+        continue;
+      }
+      // 其余形态（对象数组等）继续递归：内部敏感键会被逐个脱敏。
     }
+    out[key] = redactValue(val);
   }
   return out;
 }

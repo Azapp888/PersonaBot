@@ -3,7 +3,7 @@ import type { Bot, PlatformAttachment, PlatformTarget } from "../../types";
 import { botRepo } from "../../db/repos/bots";
 import { fetchWithTimeout } from "../../utils/http";
 import { logger } from "../../logger";
-import { sleep, splitMessage } from "../util";
+import { rememberInboundMessage, sleep, splitMessage } from "../util";
 import type {
   OutboundImage,
   PlatformAdapter,
@@ -89,23 +89,45 @@ export class FeishuAdapter implements PlatformAdapter {
         throw new Error("飞书回调不是有效 JSON");
       }
     }
+    // 记录「本次回调是否真的走过解密」。只配 Encrypt Key 时，旧逻辑会因 key 存在而放行，
+    // 但伪造回调只要不带 encrypt 字段就能跳过解密 → 明文伪造直接进管道。
+    let decrypted = false;
     if (payload?.encrypt) {
       const key = this.bot.config.encryptKey;
       if (!key) throw new Error("飞书事件已加密，请在 Bot 配置里填写 Encrypt Key");
       payload = JSON.parse(decryptFeishu(payload.encrypt, key));
+      decrypted = true;
     }
-    if (payload?.type === "url_verification") {
-      return { challenge: payload.challenge };
+    const encryptKey = this.bot.config.encryptKey;
+    // 配了 Encrypt Key 就等于声明「飞书侧已开启加密」，那么每个回调都必须带 encrypt。
+    // 没带 = 不是飞书发的（或不是本 Bot 的），在 worker 层就拒绝，别等到 token 比对。
+    if (encryptKey && !decrypted) {
+      throw new Error("飞书已配置 Encrypt Key，但回调未加密，拒绝处理");
     }
     const expected = this.bot.config.verificationToken;
     const incoming = payload?.header?.token ?? payload?.token;
     // fail-closed：Encrypt Key 存在时，解密成功本身即是来源证明；
     // 两者都没配置等于回调完全开放（任何人都能伪造消息进管道），因此直接拒绝。
-    if (!expected && !this.bot.config.encryptKey) {
+    if (!expected && !encryptKey) {
       throw new Error("飞书回调未配置 Verification Token 或 Encrypt Key，拒绝处理（请在 Bot 配置中填写其中一项）");
     }
     if (expected && incoming !== expected) {
       throw new Error("飞书 Verification Token 不匹配");
+    }
+    // challenge 必须放在凭据校验之后返回：旧顺序让任意人能对 /webhook 发一个
+    // {type:"url_verification"} 就拿到 challenge 回显，等于用响应差异探测「哪个 botId 已配置」。
+    // 已配置 Encrypt Key / Token 的合法首次配置仍然能通过（上面两道校验已放行）。
+    if (payload?.type === "url_verification") {
+      return { challenge: payload.challenge };
+    }
+    // 短窗口去重：签名/开放凭据只能证明报文来自平台，不能证明不是旧报文重复投递。
+    // 与钉钉共用同一份内存结构（platforms/util.ts）。
+    const eventId = String(
+      payload?.header?.event_id ?? payload?.uuid ?? payload?.event?.message?.message_id ?? "",
+    );
+    if (eventId && !rememberInboundMessage(this.bot.id, eventId)) {
+      logger.warn({ botId: this.bot.id, eventId }, "feishu duplicate event ignored");
+      return { code: 0 };
     }
     const eventType = payload?.header?.event_type ?? payload?.event?.type;
     if (eventType === "im.message.receive_v1" && payload.event) {

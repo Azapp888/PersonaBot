@@ -42,9 +42,20 @@ export function ConversationsPage() {
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [purgeMemories, setPurgeMemories] = useState(false);
   const [loading, setLoading] = useState(false);
+  /**
+   * 删除类操作的 in-flight 守卫（P1-23）。
+   *
+   * 为什么用 ref 而不是只用 state：React 的 setState 是异步的，同一 tick 内的两次点击
+   * 都会读到旧的 busy=false，两请求照样会发出去。ref 的读写是同步的，
+   * 第二次点击在 handler 入口就被丢弃，不会走到 confirm，更不会发出用「前移后索引」的请求。
+   * busy state 只负责让按钮置灰（纯 UX），真正的正确性由 busyRef 保证。
+   */
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
 
   // V-12：请求序号。快速切换角色/用户时，只有最新一次请求的响应才允许落到 state。
-  // api 层（lib/api.ts）未暴露 signal，因此用序号丢弃 + 卸载标记，不改 api 签名。
+  // api 层现已支持传入 signal（t15 第二轮），本页仍保留序号丢弃 + 卸载标记：
+  // 序号同时覆盖「慢响应反弹」与「已落库的写入」，比给每个请求挂 abort 改动面更小。
   const detailSeq = useRef(0);
   const usersSeq = useRef(0);
   const mounted = useRef(true);
@@ -149,9 +160,35 @@ export function ConversationsPage() {
     [push, reload],
   );
 
+  /**
+   * 三个删除类动作（删除一条 / 清空后续 / 重置上下文）共用：串行化 + 统一收尾。
+   *
+   * 修的是「双击删错」：旧实现里 index 在 confirm 时被快照，但请求发出后索引会因为前一次
+   * 删除而前移，第二次点击用同一个 index 就会删掉「本来不该删的那一条」，且两次 confirm
+   * 弹的还是同一段旧摘要。这里在入口同步丢弃在途期间的后续调用，因此连点两次只删一条。
+   */
+  const runCleanup = useCallback(
+    async (label: string, action: () => Promise<CleanupResult>) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        afterCleanup(label, await action());
+      } catch (err) {
+        push((err as Error).message, "error");
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    },
+    [afterCleanup, push],
+  );
+
   const purgeLine = purgeMemories ? "已勾选：将同时删除受影响日期的已有记忆（日记忆与原子事实）。" : null;
 
   const deleteMessage = async (index: number) => {
+    // 在途期间直接丢弃：第二次点击既不该再弹 confirm，也不该发出用前移后索引的请求。
+    if (busyRef.current) return;
     const target = viewing();
     if (!target) return;
     const message = detail?.messages.find((m) => m.index === index);
@@ -162,20 +199,13 @@ export function ConversationsPage() {
     if (purgeLine) lines.push(purgeLine);
     lines.push("删除后无法恢复。");
     if (!confirm(lines.join("\n"))) return;
-    try {
-      const result = await api.deleteConversationMessage(
-        target.personaId,
-        target.userId,
-        index,
-        purgeMemories,
-      );
-      afterCleanup("已删除", result);
-    } catch (err) {
-      push((err as Error).message, "error");
-    }
+    await runCleanup("已删除", () =>
+      api.deleteConversationMessage(target.personaId, target.userId, index, purgeMemories),
+    );
   };
 
   const deleteFrom = async (index: number) => {
+    if (busyRef.current) return;
     const target = viewing();
     if (!target) return;
     const message = detail?.messages.find((m) => m.index === index);
@@ -187,15 +217,13 @@ export function ConversationsPage() {
     if (purgeLine) lines.push(purgeLine);
     lines.push("删除后无法恢复。");
     if (!confirm(lines.join("\n"))) return;
-    try {
-      const result = await api.deleteConversationFrom(target.personaId, target.userId, index, purgeMemories);
-      afterCleanup("已清空后续", result);
-    } catch (err) {
-      push((err as Error).message, "error");
-    }
+    await runCleanup("已清空后续", () =>
+      api.deleteConversationFrom(target.personaId, target.userId, index, purgeMemories),
+    );
   };
 
   const reset = async () => {
+    if (busyRef.current) return;
     const target = viewing();
     if (!target) return;
     const lines = [
@@ -205,12 +233,7 @@ export function ConversationsPage() {
     ];
     if (purgeLine) lines.push(purgeLine);
     if (!confirm(lines.join("\n"))) return;
-    try {
-      const result = await api.resetConversation(target.personaId, target.userId, purgeMemories);
-      afterCleanup("已重置", result);
-    } catch (err) {
-      push((err as Error).message, "error");
-    }
+    await runCleanup("已重置", () => api.resetConversation(target.personaId, target.userId, purgeMemories));
   };
 
   return (
@@ -273,7 +296,7 @@ export function ConversationsPage() {
             <div className="flex items-center gap-2">
               {stale && <Badge variant="warning">未同步</Badge>}
               <Badge variant="secondary">{detail.messages.length} 条</Badge>
-              <Button variant="destructive" size="sm" onClick={reset} disabled={stale}>
+              <Button variant="destructive" size="sm" onClick={reset} disabled={stale || busy}>
                 <Eraser className="h-4 w-4" />
                 重置上下文
               </Button>
@@ -307,11 +330,11 @@ export function ConversationsPage() {
                       </span>
                     )}
                     <div className="ml-auto flex items-center gap-1">
-                      <Button variant="ghost" size="sm" onClick={() => deleteMessage(message.index)} disabled={stale}>
+                      <Button variant="ghost" size="sm" onClick={() => deleteMessage(message.index)} disabled={stale || busy}>
                         <Trash2 className="h-3.5 w-3.5" />
                         删除
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => deleteFrom(message.index)} disabled={stale}>
+                      <Button variant="ghost" size="sm" onClick={() => deleteFrom(message.index)} disabled={stale || busy}>
                         <Eraser className="h-3.5 w-3.5" />
                         清空后续
                       </Button>

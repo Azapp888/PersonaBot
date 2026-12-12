@@ -43,7 +43,7 @@ test("登录：错误凭据返回 401", async () => {
   assert.equal(res.statusCode, 401);
 });
 
-test("登录：正确凭据返回 token", async () => {
+test("登录：正确凭据返回会话 cookie（响应体不再带 token）", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/auth/login",
@@ -51,17 +51,44 @@ test("登录：正确凭据返回 token", async () => {
   });
   assert.equal(res.statusCode, 200);
   const body = res.json();
-  assert.ok(body.token);
-  token = body.token;
+  // JWT 只走 httpOnly cookie：响应体里不再回传 token，避免 httpOnly 被旁路。
+  assert.equal(body.token, undefined);
+  assert.equal(body.username, "admin");
+  const cookie = res.cookies.find((c) => c.name === "pb_token");
+  assert.ok(cookie, "应下发 pb_token cookie");
+  assert.equal(cookie.httpOnly, true);
+  token = cookie.value;
 
   const created = await app.inject({
     method: "POST",
     url: "/api/personas",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { name: "测试角色" },
   });
   assert.equal(created.statusCode, 200);
   personaId = created.json().id;
+});
+
+test("鉴权：Authorization: Bearer 与 cookie 两条通道都能通过", async () => {
+  // fastify-jwt 注册了 cookie 通道，但插件仍声明支持 Authorization: Bearer（api-key 之外的
+  // 管理端程序化调用路径）。整套 HTTP 测试此前只用 cookie，这条分支等于无人覆盖，
+  // 这里补一条正向用例把它钉住：签名合法 → 200。
+  const bearer = app.jwt.sign({ sub: "admin", username: "admin", jti: "test-bearer" });
+  const res = await app.inject({
+    method: "GET",
+    url: "/api/auth/me",
+    headers: { authorization: `Bearer ${bearer}` },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().username, "admin");
+
+  // 反向：签名被篡改必须 401（确认走的确实是校验分支，而不是被其它通道兜住）
+  const bad = await app.inject({
+    method: "GET",
+    url: "/api/auth/me",
+    headers: { authorization: `Bearer ${bearer}x` },
+  });
+  assert.equal(bad.statusCode, 401);
 });
 
 test("受保护接口：无 token 返回 401", async () => {
@@ -73,7 +100,7 @@ test("设置接口：不泄露敏感明文，仅返回 *Set 标记", async () =>
   const res = await app.inject({
     method: "GET",
     url: "/api/settings",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
   });
   assert.equal(res.statusCode, 200);
   const body = res.json();
@@ -98,7 +125,7 @@ test("记忆文件写入：非法文件名返回 400", async () => {
   const res = await app.inject({
     method: "PUT",
     url: "/api/memories/file",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { personaId, userId: "u1", name: "../../evil", content: "x" },
   });
   assert.equal(res.statusCode, 400);
@@ -108,7 +135,7 @@ test("模型检测：mock provider 返回内置模型", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/models/discover",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { provider: "mock" },
   });
   assert.equal(res.statusCode, 200);
@@ -122,7 +149,7 @@ test("模型检测：缺少 provider 返回 400", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/models/discover",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: {},
   });
   assert.equal(res.statusCode, 400);
@@ -132,7 +159,7 @@ test("模型检测：openai 缺少 apiKey 返回 400", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/models/discover",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { provider: "openai" },
   });
   assert.equal(res.statusCode, 400);
@@ -142,7 +169,7 @@ test("模型检测：不存在的模型 id 返回 404", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/models/mdl_not_exist/discover",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: {},
   });
   assert.equal(res.statusCode, 404);
@@ -152,7 +179,7 @@ test("模型批量创建：一次加入多个并跳过重复", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/models/batch",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { provider: "mock", models: [{ modelId: "mock-a" }, { modelId: "mock-b" }] },
   });
   assert.equal(res.statusCode, 200);
@@ -163,7 +190,7 @@ test("模型批量创建：一次加入多个并跳过重复", async () => {
   const again = await app.inject({
     method: "POST",
     url: "/api/models/batch",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { provider: "mock", models: [{ modelId: "mock-a" }] },
   });
   assert.equal(again.statusCode, 200);
@@ -175,7 +202,7 @@ test("模型批量创建：缺少 models 返回 400", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/models/batch",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { provider: "mock", models: [] },
   });
   assert.equal(res.statusCode, 400);
@@ -185,7 +212,7 @@ test("模型：支持视觉标记可读写", async () => {
   const created = await app.inject({
     method: "POST",
     url: "/api/models",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { name: "视觉模型", provider: "openai", modelId: "gpt-4o", supportsVision: true },
   });
   assert.equal(created.statusCode, 200);
@@ -194,7 +221,7 @@ test("模型：支持视觉标记可读写", async () => {
   const listed = await app.inject({
     method: "GET",
     url: "/api/models",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
   });
   const found = listed.json().find((m: any) => m.id === created.json().id);
   assert.equal(found.supportsVision, true);
@@ -202,7 +229,7 @@ test("模型：支持视觉标记可读写", async () => {
   const updated = await app.inject({
     method: "PUT",
     url: `/api/models/${created.json().id}`,
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { supportsVision: false },
   });
   assert.equal(updated.json().supportsVision, false);
@@ -212,7 +239,7 @@ test("模型批量创建：同提供商自动复用已保存的密钥", async ()
   const first = await app.inject({
     method: "POST",
     url: "/api/models",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { name: "带密钥模型", provider: "deepseek", modelId: "deepseek-chat", apiKey: "sk-shared-123" },
   });
   assert.equal(first.statusCode, 200);
@@ -221,7 +248,7 @@ test("模型批量创建：同提供商自动复用已保存的密钥", async ()
   const batch = await app.inject({
     method: "POST",
     url: "/api/models/batch",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
     payload: { provider: "deepseek", models: [{ modelId: "deepseek-reasoner" }] },
   });
   assert.equal(batch.statusCode, 200);
@@ -240,7 +267,7 @@ test("检查更新：返回结构化更新信息", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/system/update/check",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
   });
   assert.equal(res.statusCode, 200);
   const body = res.json();
@@ -257,7 +284,7 @@ test("部署方式检测：测试环境为 git 工作区", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/system/update/check",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
   });
   const body = res.json();
   assert.equal(body.mode, "git");
@@ -273,7 +300,7 @@ test("更新版本信息：返回仓库根目录", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/system/update/version",
-    headers: { authorization: `Bearer ${token}` },
+    headers: { cookie: `pb_token=${token}` },
   });
   assert.equal(res.statusCode, 200);
   const body = res.json();

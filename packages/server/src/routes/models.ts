@@ -7,7 +7,7 @@ import { scanModelsVision } from "../llm/vision-scan";
 import { classify, type ProviderGroupView } from "../llm/provider-classify";
 import { catalogModelCount, catalogReady, loadCatalog } from "../llm/models-dev";
 import { sysLog } from "../logging";
-import { assertHttpUrl, sameHost } from "../utils/url";
+import { assertHttpUrl, sameBase, sameHost } from "../utils/url";
 import { auditFromRequest } from "../audit/log";
 import type { ModelRecord } from "../types";
 
@@ -31,7 +31,9 @@ function apiBaseError(reply: any, err: unknown) {
  * 管理员（或拿到管理员会话的人）可以借此把 Key 送到攻击者服务器。
  * 这里仅允许：
  * 1. 请求显式提供 apiKey；
- * 2. 请求的 apiBase 与已保存地址完全一致（findKeyByBase）；
+ * 2. 请求的 apiBase 与已保存地址是**同一个上游端点**（scheme + host + port + path 全一致，
+ *    由 findKeyByBase / sameBase 判定。注意不是「完全一致」的字符串比较：
+ *    尾斜杠与 host 大小写会归一化，但协议与 path 必须一致）；
  * 3. 请求未指定 apiBase（沿用 provider 默认地址）时回退到同 provider 密钥。
  */
 function resolveDiscoverKey(
@@ -46,8 +48,8 @@ function resolveDiscoverKey(
     const exact = modelRepo.findKeyByBase(apiBase);
     if (exact) return exact;
   }
-  // 只有「没有改地址」或「新地址与已存地址同主机」时才复用 provider 级密钥
-  if (!requestedBase || sameHost(requestedBase, storedBase)) {
+  // 只有「没有改地址」或「新地址与已存地址同一端点（含 path）」时才复用 provider 级密钥
+  if (!requestedBase || sameBase(requestedBase, storedBase)) {
     return modelRepo.findProviderKey(provider) ?? "";
   }
   return "";

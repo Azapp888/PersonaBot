@@ -99,6 +99,9 @@ export const appUserRepo = {
         "memories",
         "memory_files",
         "user_identities",
+        // 主动消息的投递地址：按 user_id 存在，不删会留下孤儿行，
+        // 且重建同标识用户时会命中上一个人的投递目标。
+        "platform_targets",
       ]) {
         db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(externalId);
       }

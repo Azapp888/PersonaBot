@@ -1,10 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Bot, PlatformTarget } from "../../types";
 import { botRepo } from "../../db/repos/bots";
-import { fetchWithTimeout } from "../../utils/http";
-import { assertHttpUrl } from "../../utils/url";
+import { assertPublicHttpUrl, fetchPublic } from "../../utils/url";
 import { logger } from "../../logger";
-import { headerValue, splitMessage } from "../util";
+import { headerValue, rememberInboundMessage, splitMessage } from "../util";
 import type {
   OutboundImage,
   PlatformAdapter,
@@ -19,6 +18,10 @@ import type {
  * 回复优先使用钉钉下发的 sessionWebhook（临时地址，约 1.5 小时有效）；
  * 配置了群机器人 Webhook 时，可作为主动消息的兜底通道。
  */
+
+/** 回调 timestamp 允许的时钟偏差（钉钉签名不含 body，必须靠时间窗防重放）。 */
+const DINGTALK_MAX_SKEW_MS = 5 * 60 * 1000;
+
 export class DingTalkAdapter implements PlatformAdapter {
   readonly platform = "dingtalk";
   private state: PlatformState = "stopped";
@@ -87,6 +90,19 @@ export class DingTalkAdapter implements PlatformAdapter {
       if (a.length !== b.length || !timingSafeEqual(a, b)) {
         throw new Error("钉钉回调签名校验失败");
       }
+      // 签名只覆盖 timestamp + secret、与请求体无关，因此抓到一次合法的 (sign,timestamp)
+      // 就能长期重放任意 body。先验签（上面），再要求 timestamp 在 ±5 分钟内。
+      const ts = Number(timestamp);
+      if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > DINGTALK_MAX_SKEW_MS) {
+        throw new Error("钉钉回调时间戳超出允许范围，拒绝处理");
+      }
+    }
+
+    // 同一条消息在窗口内重复投递（或攻击者重放同一 body）只处理一次。
+    const msgId = String(payload.msgId ?? payload.msgid ?? "");
+    if (msgId && !rememberInboundMessage(this.bot.id, msgId)) {
+      logger.warn({ botId: this.bot.id, msgId }, "dingtalk duplicate message ignored");
+      return { errcode: 0 };
     }
 
     await this.handleMessage(payload).catch((err) =>
@@ -138,32 +154,38 @@ export class DingTalkAdapter implements PlatformAdapter {
     });
   }
 
-  private webhookFor(target: PlatformTarget, image = false): string | null {
+  private async webhookFor(target: PlatformTarget, image = false): Promise<string | null> {
     const candidate = image
       ? this.bot.config.robotWebhook || target.sessionWebhook || null
       : target.sessionWebhook || this.bot.config.robotWebhook || null;
     if (!candidate) return null;
     // sessionWebhook 来自回调体（未鉴权来源的输入前身）：出站前必须拒绝私网/环回地址，
     // 否则伪造回调可让服务端向任意内网地址 POST Bot 回复内容。
+    //
+    // 这里必须用「解析 DNS 后逐地址判定」的版本：只用字面量校验时，攻击者把自己域名
+    // 的 A 记录指向 192.168.x / 169.254.169.254 就能绕过（盲打内网）。
     try {
-      assertHttpUrl(candidate, "钉钉回信地址", { allowPrivate: false });
+      return await assertPublicHttpUrl(candidate, "钉钉回信地址");
     } catch (err) {
       logger.warn({ botId: this.bot.id, reason: (err as Error).message }, "dingtalk webhook rejected");
       return null;
     }
-    return candidate;
   }
 
   async sendText(target: PlatformTarget, text: string, _options?: SendOptions): Promise<void> {
-    const webhook = this.webhookFor(target);
+    const webhook = await this.webhookFor(target);
     if (!webhook) throw new Error("钉钉缺少会话回调地址，请让用户先发一条消息");
     const parts = splitMessage(text, 4000);
     for (const part of parts) {
-      const res = await fetchWithTimeout(webhook, {
+      // 用 fetchPublic 而不是 fetchWithTimeout：后者默认跟随重定向，
+      // 一个公网 webhook 302 到 http://169.254.169.254/ 就能让服务端替攻击者打内网。
+      // fetchPublic 对每一跳重新做公网校验（与附件下载共用同一份实现）。
+      const res = await fetchPublic(webhook, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ msgtype: "text", text: { content: part } }),
         timeoutMs: 20000,
+        label: "钉钉回信地址",
       });
       const data: any = await res.json().catch(() => null);
       if (!res.ok || (data?.errcode !== undefined && data.errcode !== 0)) {
@@ -174,13 +196,15 @@ export class DingTalkAdapter implements PlatformAdapter {
 
   async sendImage(target: PlatformTarget, image: OutboundImage, _options?: SendOptions): Promise<void> {
     if (!image.url) throw new Error("钉钉暂不支持 base64 图片，请提供图片地址");
-    const webhook = this.webhookFor(target, true);
+    const webhook = await this.webhookFor(target, true);
     if (!webhook) throw new Error("钉钉缺少群机器人 Webhook，无法发送图片");
-    const res = await fetchWithTimeout(webhook, {
+    // 同上：逐跳复检，3xx 指向私网即中止。
+    const res = await fetchPublic(webhook, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ msgtype: "markdown", markdown: { title: "图片", text: `![](${image.url})` } }),
       timeoutMs: 20000,
+      label: "钉钉回信地址",
     });
     const data: any = await res.json().catch(() => null);
     if (!res.ok || (data?.errcode !== undefined && data.errcode !== 0)) {

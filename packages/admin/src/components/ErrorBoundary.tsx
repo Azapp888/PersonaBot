@@ -11,7 +11,8 @@ interface State {
 
 /**
  * 渲染错误兜底：任一页面渲染抛错时给出可恢复的错误页，而不是整屏白屏。
- * 用 key 递增强制重挂子树，避免"重试"点到同一个坏状态。
+ * 复位有两条路：App.tsx 内层以「location.pathname + location.search」作 key（切页面或改筛选
+ * 即重挂子树复位），或在错误页点「重试」清掉 error 状态；外层另兜 Layout 自身。
  */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
@@ -36,7 +37,7 @@ export class ErrorBoundary extends Component<Props, State> {
       <div className="mx-auto max-w-xl border border-rule bg-panel p-6">
         <h2 className="font-display text-[16px] font-medium uppercase tracking-[0.06em] text-ink">页面出错了</h2>
         <p className="mt-2 text-[13px] leading-relaxed text-muted">
-          这个页面在渲染时抛出了异常，已阻止它影响其它页面。可以先重试；若持续失败，请刷新页面或检查该页数据。
+          这个页面在渲染时抛出了异常。切换页面或筛选后会自动恢复，也可以点「重试」；若持续失败，请刷新页面或检查该页数据。
         </p>
         <pre className="mt-3 max-h-40 overflow-auto border border-rule bg-ink/[0.03] p-3 font-mono text-[11px] text-muted">
           {error.message}

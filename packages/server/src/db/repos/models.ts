@@ -5,6 +5,15 @@ import { newId, now } from "../../utils/id";
 import { encryptSecret, tryDecryptSecret } from "../../utils/crypto";
 import { normalizeBase } from "../../llm/provider-classify";
 
+/**
+ * 取出地址的协议（http / https）。normalizeBase 会丢掉协议，
+ * 而复用已保存密钥的场景必须把协议算进「同一地址」的判定里。
+ */
+function schemeOf(raw: string | null | undefined): string {
+  const m = /^(https?):\/\//i.exec(String(raw ?? "").trim());
+  return m ? m[1].toLowerCase() : "";
+}
+
 function map(row: any): ModelRecord {
   return {
     id: row.id,
@@ -121,6 +130,9 @@ export const modelRepo = {
   /**
    * 同一「提供商地址」下已存储的第一个可用密钥（明文），用于新模型复用。
    * 以归一化 apiBase 为分组事实：地址相同即可复用密钥，与 provider 名无关。
+   *
+   * 但 normalizeBase 会丢掉协议，所以这里必须自己比一次 scheme：
+   * 否则 https 下保存的 Key 会被 http 同主机地址复用（明文经明文通道外发）。
    */
   findKeyByBase(apiBase: string): string | null {
     const rows = this.db()
@@ -128,8 +140,10 @@ export const modelRepo = {
       .all() as any[];
     const normalized = normalizeBase(apiBase);
     if (!normalized) return null;
+    const scheme = schemeOf(apiBase);
     for (const row of rows) {
       if (normalizeBase(row.api_base) !== normalized) continue;
+      if (schemeOf(row.api_base) !== scheme) continue;
       const key = tryDecryptSecret(row.api_key ?? "", { apiBase: row.api_base });
       if (key) return key;
     }

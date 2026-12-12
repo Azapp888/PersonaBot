@@ -35,6 +35,7 @@ const CATEGORY_LABELS: Record<SystemLogCategory, string> = {
   bot: "Bot",
   memory_file: "记忆文件",
   proactive: "主动",
+  audit: "审计",
   system: "系统",
 };
 

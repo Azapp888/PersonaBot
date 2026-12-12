@@ -1,10 +1,8 @@
 import { extname } from "node:path";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import type { ImageContentPart, QQAttachment } from "../types";
 import { logger } from "../logger";
 import { settingsService } from "../settings/service";
-import { fetchWithTimeout } from "../utils/http";
+import { fetchPublic, isPrivateIPv4, isPrivateIPv6 } from "../utils/url";
 import { imageLimitFor, toImageDataUrl, type ImageLimit, type SupportedImageMime } from "../llm/multimodal";
 import { isQQImageAttachment, normalizeMediaUrl } from "../qq/capabilities";
 
@@ -74,103 +72,14 @@ function looksBinary(buf: Buffer): boolean {
   return nulls > sample.length * 0.1;
 }
 
-/** IPv4 是否落在私网/环回/链路本地等保留段。 */
-export function isPrivateIPv4(host: string): boolean {
-  const parts = host.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return false;
-  const [a, b] = parts;
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) || // CGNAT 100.64/10
-    (a === 169 && b === 254) || // 链路本地（含云元数据 169.254.169.254）
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
-  );
-}
-
-export function isPrivateIPv6(host: string): boolean {
-  const h = host.toLowerCase();
-  // IPv4-mapped（::ffff:a.b.c.d）必须按 IPv4 规则判定，否则可绕过：
-  // 旧实现只映射了 127./10./192.168. 三段，漏掉链路本地（169.254.x，含云元数据）、
-  // 172.16-31.x 与 CGNAT（100.64-127.x）。
-  const mapped = h.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mapped) return isPrivateIPv4(mapped[1]);
-  return (
-    h === "::" ||
-    h === "::1" ||
-    h.startsWith("fe80") || // 链路本地
-    h.startsWith("fc") ||
-    h.startsWith("fd") // ULA fc00::/7
-  );
-}
-
 /**
- * SSRF 防护：校验下载目标为公网 http(s) 地址。
- * 主机名先经 DNS 解析，再对解析出的每个地址做私网判定，防止 DNS rebinding 绕过。
+ * 私网判定只有一份实现（utils/url.ts），这里再导出是为了保持既有导入路径与测试可用。
+ * 历史上这里与 utils/url.ts 各有一份副本，修了一份漏了另一份 —— 现在统一走同一逻辑。
  */
-async function assertPublicHttpUrl(raw: string): Promise<void> {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new Error("非法的下载地址");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("仅允许 http(s) 下载地址");
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, "");
-  if (/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(host)) {
-    throw new Error("不允许访问内网地址");
-  }
-  const literal = isIP(host);
-  if (literal === 4) {
-    if (isPrivateIPv4(host)) throw new Error("不允许访问内网地址");
-    return;
-  }
-  if (literal === 6) {
-    if (isPrivateIPv6(host)) throw new Error("不允许访问内网地址");
-    return;
-  }
-  let resolved: { address: string }[];
-  try {
-    resolved = await lookup(host, { all: true, verbatim: true });
-  } catch {
-    throw new Error("下载地址无法解析");
-  }
-  for (const { address } of resolved) {
-    if (
-      (isIP(address) === 4 && isPrivateIPv4(address)) ||
-      (isIP(address) === 6 && isPrivateIPv6(address))
-    ) {
-      throw new Error("不允许访问内网地址");
-    }
-  }
-}
+export { isPrivateIPv4, isPrivateIPv6 };
 
 /** 允许的最大重定向跳数（每一跳都要重新做公网地址校验）。 */
-const MAX_REDIRECTS = 2;
-
-/**
- * 带公网校验的下载：手动处理 3xx，对每一跳的目标重新跑 assertPublicHttpUrl。
- * 旧实现只校验首跳就对 fetch 放行（默认跟随重定向），302 到内网即可绕过校验。
- */
-async function fetchPublic(url: string, init: { timeoutMs: number; headers?: Record<string, string> }): Promise<Response> {
-  let target = url;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertPublicHttpUrl(target);
-    const res = await fetchWithTimeout(target, { ...init, redirect: "manual" });
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get("location");
-      if (!location) throw new Error("下载地址重定向缺少 Location");
-      target = new URL(location, target).toString();
-      continue;
-    }
-    return res;
-  }
-  throw new Error("下载地址重定向次数过多");
-}
+// 跳数与「逐跳复检」的实现统一在 utils/url.ts 的 fetchPublic 里，attachments 直接复用。
 
 /** 下载图片并转为 data:URL（base64），供多模态模型读取。 */
 export async function downloadImageAsDataUrl(

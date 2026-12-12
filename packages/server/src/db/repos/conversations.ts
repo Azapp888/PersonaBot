@@ -90,6 +90,8 @@ export const conversationRepo = {
   },
   /** 删除指定下标的一条消息，返回被删除的消息。 */
   deleteAt(personaId: string, userId: string, index: number): ChatMessage | null {
+    // 兜底：非整数下标会让 splice/slice 退化成「从头开始」，务必在仓储层再挡一次。
+    if (!Number.isInteger(index)) return null;
     const conv = this.ensure(personaId, userId);
     if (index < 0 || index >= conv.messages.length) return null;
     const messages = [...conv.messages];
@@ -99,6 +101,8 @@ export const conversationRepo = {
   },
   /** 从指定下标起删除其后的所有消息，返回被删除的消息列表。 */
   deleteFrom(personaId: string, userId: string, index: number): ChatMessage[] {
+    // 兜底：非整数（NaN → slice(0) 清空全部）与负数（下面 Math.max 会夹成 0，同样清空全部）都必须拒绝。
+    if (!Number.isInteger(index) || index < 0) return [];
     const conv = this.ensure(personaId, userId);
     const start = Math.max(0, Math.min(index, conv.messages.length));
     const removed = conv.messages.slice(start);

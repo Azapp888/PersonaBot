@@ -54,7 +54,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       maxAge: 7 * 24 * 60 * 60,
     });
     sysLog.info("system", "管理员登录成功", { stage: "auth" }, { username, ip });
-    return { token, username };
+    // 只返回用户名：JWT 走 httpOnly cookie，是唯一通道。
+    // 曾经同时 `return { token, username }`，等于把同一个 7 天有效期的凭据交回 JS 上下文，
+    // httpOnly 的意义被抵消（XSS 或响应日志都能拿到token）。
+    return { username };
   });
 
   app.post("/api/auth/logout", async (request, reply) => {

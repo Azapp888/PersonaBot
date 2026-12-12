@@ -281,6 +281,7 @@ export type SystemLogCategory =
   | "bot"
   | "memory_file"
   | "proactive"
+  | "audit"
   | "system";
 
 export interface SystemLogItem {

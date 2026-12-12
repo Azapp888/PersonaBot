@@ -7,7 +7,7 @@
   - 含测试与脚本：`packages/server/test`（33 文件 / 1,796 行）+ `packages/server/scripts` + 各包配置文件，合计约 **190 个文件 / 27,300 行**
   - 文档与配置：**48 个文件 / 10,254 行**
   - （任务书给出的 194 / 30,185 与本轮实测口径略有差异，差异来自"是否计入 test 目录、是否计入 `.impeccable` 等设计产物"；本报告一律以实测为准。）
-- **方法**：8 名成员按 12 个分区逐文件通读 + 本轮交叉核实。分区产出共 **313 条原始发现**，本报告去重合并后为 P0×3 / P1×16 / P2×52 / P3×44。**所有 P0、P1 条目均由本轮撰写者亲自读码复核**，复核不通过的条目已降级或移入「待核实」。
+- **方法**：8 名成员按 12 个分区逐文件通读 + 本轮交叉核实。分区产出共 **356 条原始发现**（终版计数，见第八节订正；初稿按当时快照计为 313），本报告去重合并后为 P0×3 / P1×22 / P2×68 / P3×44 —— 其中 P1-17~P1-23、P2-59~P2-67 来自第八节追加，且 P1-4（shell 执行器）已按任务书校准点改计 P2。**所有 P0、P1 条目均由本轮撰写者亲自读码复核**，复核不通过的条目已降级或移入「待核实」。
 - **基线**：`pnpm -r typecheck` 通过、`pnpm build` 通过、服务端单测全绿（Node 20，better-sqlite3 ABI115，`tsx --test` 计 194 个用例单位 / 189 个 `test()` 块）。
 
 ---
@@ -429,7 +429,34 @@ parsed.activeHours?.length ? parsed.activeHours : ...
 | P1-10 | 首气泡 `sentPrefix` 的切分基准统一 | 与 P1-9 同一文件的发送分段逻辑，需与 `reply-quality` 的改写顺序一起调整 |
 | P1-14 | 设置项数字校验（前端拦截 + 服务端 clamp） | 前端涉及 `Settings.tsx`（890 行）多个字段，服务端要按设置键定义范围表，改动面大且需要逐键确认语义，留待下一轮 |
 | P1-16 | 备份异地化 + 恢复脚本 + 演练 | 属部署约定与运维流程，不是代码层最小修复 |
+| P1-22 | `Memories.tsx` 切角色时未先清空 `userId`，窗口内保存/保存重要性/置顶/删除会作用在旧用户的记忆上，且 confirm 文案不带用户与角色 | **能修但本轮没修**：如本报告「最小修复」所述，序号守卫 + in-flight 禁用约 10-15 行，属可修范围。延后的真实原因是这两条与 P1-23 同属一个前端竞态族，应一次改完并人工点一遍回归，而本轮把前端窗口留给了超时/ErrorBoundary 那组改动；不是「改不动」 |
+| P1-23 | `Conversations.tsx` 双击删除会用同一 `index` 连发两次，第一次删掉后索引前移，第二次删的是下一条，两次 confirm 显示同一段旧摘要 | 同上，与 P1-22 一起改、一起回归；若下一轮只修一条，请优先 P1-23（会删错并不可撤销） |
 
+**第二轮修复（不含在 `a33ad5f`，随第二次提交落地）**
+
+`a33ad5f` 之后的独立复核用可复现 PoC 又找出若干「修了但没修全」，以及 P1-5 的漏账。以下条目**已进入第二轮修复**，不属于漏修：
+
+| 归属 | 条目 | 文件:行 | 内容 |
+| --- | --- | --- | --- |
+| 服务端 | 复核 R1 | `platforms/adapters/feishu.ts:92-109` | 只配 Encrypt Key 时，不带 `encrypt` 字段的伪造明文回调仍进管道（实测返回 `{code:0}`）→ 改为记录「是否真的解密过」，配了 Encrypt Key 却无该字段即拒绝 |
+| 服务端 | 复核 R2 | `platforms/adapters/dingtalk.ts:141-155` | 回信地址用的是不解析 DNS 的 `assertHttpUrl`，攻击者自有域名指向内网即可绕过 → 合并为 DNS 解析版单一实现（`assertPublicHttpUrl`） |
+| 服务端 | 复核 R3 | `dingtalk.ts:82-89` | 签名不含 body 且无时间窗，抓到一次合法 `(sign,timestamp)` 可长期重放 → 加 ±5 分钟时间窗 + `botId+msgId` 短窗口去重 |
+| 服务端 | 复核 R4 | `db/repos/app-users.ts` | 级联删除补 `platform_targets`，避免孤儿行 |
+| 服务端 | 复核 P1 | `routes/conversations.ts:116-138` | `index` 未校验整数，`slice(NaN)`=`slice(0)` 会清空整段会话 → 校验整数/越界并返回 400 |
+| 服务端 | 复核 P1 | `routes/logs.ts:193-214` | 脱敏漏 `userText`，用户原文仍可读 → 纳入脱敏（改白名单保留） |
+| 服务端 | **P1-5（漏账）** | `memory/profile.ts:62-69` | `habits` 等模型输出无 `Array.isArray` 兜底，畸形值让该用户此后每条消息抛 TypeError → 逐字段兜底并回退 heuristic |
+| 服务端 | 复核 P1 | `config.ts:82` | `TRUST_PROXY=1` 仍是 trust-all（见 P1-17） |
+| 服务端 | 复核 P1 | `config.ts:117` | `AGENT_SHELL_PREFIX` 空串不关闭（见 P1-18） |
+| 服务端 | 复核 P1 | `routes/auth.ts:57` | 登录响应体仍回传 JWT → 去掉 `token`，凭据只走 httpOnly cookie |
+| 服务端 | 复核 P1 | `.github/workflows/release.yml` | 无锁 `npm install --omit=dev` 使产物与 `pnpm-lock.yaml` 脱钩 → 改 pnpm + `--frozen-lockfile` |
+| 服务端 | 复核 P2 | `routes/logs.ts:122-132` | `CATEGORIES` 白名单缺 `audit`，审计日志无法按类别筛选 |
+| 服务端 | 复核 P3 | `scripts/run-tests.mjs` | 外层 `spawnSync` 超时会在负载下 cancel 用例（实测偶发 205/204）→ 收紧超时策略 |
+| 管理端 | 复核 A1 | `lib/api.ts` | 20s 超时无 per-call 覆盖，打到 install/build（服务端预算 300s×2）与逐模型 probe → 新增 `requestLong()` |
+| 管理端 | 复核 A2 | `lib/api.ts:88` | `AbortSignal.timeout/any` 无降级，旧浏览器在 fetch 前抛 TypeError → 特性检测 + 桥接 |
+| 管理端 | 复核 A3 | `lib/api.ts:286` | `simulateStream` 的 401 不触发 `pb:unauthorized`（第三个 fetch 出口漏了） |
+| 管理端 | 复核 A4 | `lib/types.ts` + `pages/Logs.tsx` | `SystemLogCategory` 缺 `audit`，筛选选不到、列表显示裸英文 |
+| 管理端 | 复核 A5 | `vite.config.ts` | `allowedHosts` 仍留外部通配域，dev 态 DNS rebinding 防护失效 |
+| 管理端 | 复核 A6 | `App.tsx` / `components/ui/modal.tsx` | ErrorBoundary 不随路由复位；modal 标题 id 硬编码重复 |
 
 ### B. 建议后续（本轮不做）
 
@@ -479,22 +506,239 @@ pnpm --filter @personabot/admin build
 
 ---
 
+## 八、分区终版补充（初稿生成后被重写的 4 个分区）
+
+> 12 份分区 findings 中 8 份的终版条数与本文索引完全一致；`02-infra`、`06-tests`、`08-services`、`12-admin-c` 在本报告初稿（02:13）之后被各自负责人按 `a33ad5f` 的真实状态重写（最晚 07:57），条数与定级随之变化。为不改写已提交正文、避免无意义 diff，本节**只做追加**：补入初稿未载入的 P1、说明定级差异、订正计数与账目。正文一~五节不回填。
+
+### 8.1 追加 P1（初稿未载入，均由撰写者本轮读码核实）
+
+#### P1-17 `TRUST_PROXY=1` 被映射成"信任所有跳"：开启后 `X-Forwarded-For` 可伪造，登录限流形同虚设
+
+**位置**：`packages/server/src/config.ts:82`；对外暴露该键的 `.env.example:15`
+
+```ts
+ 7: function str(key: string, fallback: string): string { … }   // 空串也回退默认值
+82:   trustProxy: str("TRUST_PROXY", "") === "1",
+```
+
+**问题**：`"1"` 使 `trustProxy` 取布尔 `true`。Fastify 的布尔 `true` 语义是**信任所有代理跳**，`request.ip` 直接取 `X-Forwarded-For` 最左值；而全仓限流都以 `request.ip` 为 key（`utils/rateLimit.ts:31` 的 `hit(key)`，登录与开放 API 均如此）。
+
+**影响**：运维按 `.env.example` 最自然的填法写 `TRUST_PROXY=1` 后，攻击者每次请求换一个 `X-Forwarded-For` 即可对 `/api/auth/login` 无限次爆破，并污染日志来源 IP。属"安全控制宣布生效但实际不存在"，与 P0-3 同型：未认证可达，前置只是运维打开了该开关。分级依据为代码语义核实（`true` = trust-all），本轮未做端到端伪造实测。
+
+**最小修复**：只接受跳数或网段（`1` / `"127.0.0.1"`），拒绝把 `"1"` 当布尔；`.env.example:15` 注明"填代理跳数，不是开关"。
+
+#### P1-18 `AGENT_SHELL_PREFIX` 留空并不关闭入口，与 `.env.example`、README 的说明相反
+
+**位置**：`packages/server/src/config.ts:117`（`str()` 定义在 `:7-9`）、`.env.example:56-57`
+
+```ts
+117:    agentShellPrefix: str("AGENT_SHELL_PREFIX", "/sh"),
+// str(): v === undefined || v === "" ? fallback : v    ← 空串回退成 "/sh"
+```
+
+`.env.example:56` 写的是"聊天里的命令前缀；留空 = 关闭前缀命令入口"，README 同表述；实际留空得到 `/sh`，入口照旧开着。
+
+**影响**：运维按文档把前缀清空、以为已关闭聊天内的命令入口，只要 `AGENT_SHELL_ALLOWED_USERS`（`.env.example:55`）里有白名单，被授权用户仍能执行服务器命令（并叠加 P1-4 的黑名单绕过面与环境变量泄漏）。典型的 fail-open 安全开关，与 P0-1/P0-3 属同一类"没配或配错就等于没防护"。
+
+**最小修复**：改为显式开关（如 `AGENT_SHELL_ENABLED`）或让空串直接表示禁用、不经过 `str()` 回退；同步修 `.env.example:56` 与 README 的表述。
+
+#### P1-19 `ADMIN_PASSWORD_HASH` 格式写错时静默回退到默认口令比对，且启动自检同时被绕过
+
+**位置**：`packages/server/src/routes/auth.ts:34-36`、`packages/server/src/utils/password.ts:33-41`、`packages/server/src/config.ts:83,200`
+
+```ts
+// routes/auth.ts
+34:    const storedSecret = config.admin.passwordHash || config.admin.password;
+36:    const passOk = verifyPassword(password, storedSecret, config.admin.password);
+// utils/password.ts
+34:  if (isHashed(stored)) { … }          // isHashed = stored.startsWith("scrypt$")
+40:  return safeEqual(input, plainFallback ?? stored);   // ← 不是 scrypt$ 前缀就走明文比较
+// config.ts
+200: if (!config.admin.passwordHash && isPlaceholder(INSECURE_DEFAULTS.adminPassword, config.admin.password)) {
+```
+
+**问题**：只要 `ADMIN_PASSWORD_HASH` 非空但**不是** `scrypt$…` 格式（粘贴了 bcrypt/argon2 串、被截断、写成 `$` 分隔的其他格式），`isHashed()` 为假 → 走明文分支，而 `plainFallback` 正是 `config.admin.password`，其默认值是 `INSECURE_DEFAULTS.adminPassword = "changeme"`（`config.ts:45`）。同时 `config.ts:200` 的自检条件是 `!config.admin.passwordHash`，哈希"非空但不可解析"时自检不触发，连告警都没有。
+
+**影响**：运维以为自己上了哈希、实际口令等于 `changeme`；未认证攻击者用默认口令即可登录管理端。属"安全控制宣布生效但实际不存在"，与 P0-3 同型，前置只是运维填错格式。
+
+**最小修复**：`isHashed` 判为非哈希时**直接拒绝启动**（或返回 false 不再明文回退）；自检条件改为"哈希存在但不可解析 → 报错"；`verifyPassword` 去掉 `plainFallback` 这条隐式降级路径。
+
+#### P1-20 密钥复用按"去协议后的地址"匹配，https 存的 Key 会被 http 地址复用并以明文外发
+
+**位置**：`packages/server/src/routes/models.ts:44-53`、`packages/server/src/db/repos/models.ts`（`findKeyByBase`）、`packages/server/src/llm/provider-classify.ts:92-96`
+
+```ts
+// routes/models.ts
+44:    const apiBase = requestedBase ?? storedBase;
+46:    const exact = modelRepo.findKeyByBase(apiBase);      // ← 入参可能是 http 地址
+// provider-classify.ts（normalizeBase）
+94:    s = s.replace(/^https?:\/\//i, "");                  // ← 协议被剥掉，http/https 归一化相同
+```
+
+**影响**：同一主机只要换协议（`https://host/v1` → `http://host/v1`），`normalizeBase` 结果相同 → 命中已存密钥并**永久落库到新的 http 模型上**，此后每次调用都把 Key 明文发给 http 目标（中间人可读）。属管理员可达的凭据外发。定级依据：后果是凭据泄漏（对应本报告"管理员可达的凭证毁损"口径），故计 P1。
+
+**最小修复**：`normalizeBase` 保留协议（或匹配时要求协议一致）；跨协议复用一律视为"换主机"，要求重新填 Key。
+
+#### P1-21 飞书回调无时间戳/nonce 校验：捕获任意一条历史回调即可无限重放
+
+**位置**：`packages/server/src/platforms/adapters/feishu.ts:97-109`
+
+```ts
+ 97:    if (payload?.type === "url_verification") {
+ 98:      return { challenge: payload.challenge };        // ← 在 token 校验之前就返回，botId 枚举 oracle
+ 99:    }
+100:    const expected = this.bot.config.verificationToken;
+101:    const incoming = payload?.header?.token ?? payload?.token;
+107:    if (expected && incoming !== expected) { throw … }  // ← 只比 token，无 timestamp/签名/nonce
+```
+
+**问题**：`verificationToken` 在请求体里，且没有任何时间戳、签名或去重；`url_verification` 分支还早于校验返回 `challenge`。
+
+**影响**：任何能读到一条历史回调的人（日志、代理、抓包、平台后台）都可以原样重放，永久有效；重放 `im.message.receive_v1` 即可让角色按攻击者的内容反复发起对话（消耗 token、写入会话与记忆）；未鉴权的 `challenge` 应答还能确认 botId 是否存在。P0-1 修好的只是"未配置时拒绝"，**已配置时仍无重放防护**。
+
+**最小修复**：解析事件里的 `header.create_time`（飞书提供）并拒绝超出 ±5 分钟窗口的事件，配合 `event_id` 短期去重（与 P0-2 的去重存储一起做）；`url_verification` 也放到 token 校验之后。
+
+#### P1-22 管理端切角色不清空 `userId`：刷新窗口内"保存/置顶/删除"作用在上一个用户的记忆上
+
+**位置**：`packages/admin/src/pages/Memories.tsx:83-89`、`:120-127`
+
+```tsx
+ 83:  useEffect(() => {
+ 84:    if (!personaId) return;
+ 85:    api.memoryUsers(personaId).then((u) => { setUsers(u); setUserId(u[0] ?? ""); });
+ 86:  }, [personaId]);                                   // ← 异步：等待期间 userId 仍是旧角色的
+125:  useEffect(() => { reload().catch(() => undefined); }, [personaId, userId]);
+127:  // reload() 用当前 (personaId, userId) 立刻发请求
+```
+
+**核实**：切换角色时 `personaId` 先变、`userId` 后变，`[personaId, userId]` 触发一次"新角色 + 旧 userId"的请求并渲染其结果；该窗口内列表里 `m.id` 属于旧组合，`保存内容/保存重要性/置顶/删除` 都直接提交，`confirm` 文案也不带用户/角色，误删无提示。同类兜底（`detailSeq` + stale 禁用）在 `Conversations.tsx` 有、本页没有。
+
+**影响**：不可撤销地改写/删除另一个用户的长期记忆（数据毁损），且操作者以为自己在改当前用户。按"管理员可达的数据毁损"计 P1。
+
+**最小修复**：`personaId` 变化时同步 `setUserId("")` 并清空 `memories/files`；`reload()` 增加请求序号，只接受与当前 `(personaId, userId)` 匹配的响应。
+
+#### P1-23 管理端删除类操作无 in-flight 保护：双击"删除"会删掉下一条消息
+
+**位置**：`packages/admin/src/pages/Conversations.tsx:155-177`、`:179-197`、`:311`/`:315`（按钮只 `disabled={stale}`）
+
+```tsx
+155:  const deleteMessage = async (index: number) => {
+158:    const message = detail?.messages.find((m) => m.index === index);   // ← 调用时快照
+165:    if (!confirm(lines.join("\n"))) return;                            // ← 两次点击两次确认
+167:    await api.deleteConversationMessage(target.personaId, target.userId, index, purgeMemories);
+311:  <Button … onClick={() => deleteMessage(message.index)} disabled={stale}>   // ← 无 busy/in-flight
+```
+
+**核实**：`disabled` 只看 `stale`，连点两次会发出两个同 `index` 的请求；第一次删除成功后索引前移，第二次删除的已是原来 `index+1` 的那条，而两次 `confirm` 弹的还是同一段旧摘要。
+
+**影响**：不可撤销地删错消息（数据毁损），操作者看到的是"我删的还是那条"。计 P1。
+
+**最小修复**：`deleteMessage/deleteFrom` 入口加 `busy` 状态（请求期间禁用整组按钮），或对 `index` 做一次性令牌；成功后强制 `reload` 再允许下一次。
+
+### 8.2 追加 P2 与定级差异（分区定级 vs 本报告校准，不隐去原定级）
+
+| 编号 | 位置 | 问题 | 原定级 → 本报告 |
+| --- | --- | --- | --- |
+| P2-59 | `packages/server/src/utils/url.ts:48-55` | 私网判定的**第二份**实现仍只认点分十进制：`::ffff:` 分支把 `"7f00:1"` 交给 `isPrivateIpv4()`（内部 `split(".")` → `NaN` → false），十六进制压缩形式放行。Node 20 实测 `net.isIP("::ffff:7f00:1") === 6`，而 `new URL("http://[::ffff:127.0.0.1]/").hostname` 给的就是这种压缩写法 | 02-infra 定 P1 → **P2**：`assertHttpUrl(…,{allowPrivate:false})` 的调用点是 `routes/models.ts:18`、`routes/settings.ts:47`、`routes/search.ts:16`、`painting/service.ts:69`（均需管理员认证）与 `platforms/adapters/dingtalk.ts:149`（需合法签名），不满足"普通用户可达"。注意 `attachments/service.ts:93-118` 那份已在 A-06+补齐里覆盖了点分与十六进制两种写法，**只剩 url.ts 这份**（B 清单"合并两份实现"的欠账） |
+| P2-60 | `.github/workflows/release.yml:69,190` | 发行包用无锁 `npm install --omit=dev` 重解析生产依赖，与同文件 `:34/:169/:267` 的 `pnpm --frozen-lockfile` 不一致 → 下载到的 `node_modules` 与 `pnpm-lock.yaml` 脱钩、无校验和比对 | 02-infra 定 P1 → **P2**：构建期供应链完整性，无运行时触发路径。修法：改 `pnpm install --frozen-lockfile --prod --ignore-scripts` 或 `pnpm deploy` |
+| P2-61 | `docker-compose.yml:13-14` | `- ./data:/app/data` 绑定挂载：全新 Linux 主机上由 Docker 以 root 创建（0755），容器内 `app` 用户（`Dockerfile:28-43`）写不进 → README"快速开始"路径首次启动即失败或数据落进匿名卷 | 02-infra 定 P1 → **P2**（部署/单点失效类）。**待实机确认**：本机无 docker，未跑端到端。修法：命名卷 + entrypoint chown，或 README 补 `mkdir -p data && chown 1000:1000 data` |
+| P2-62 | `packages/server/test/`（`utils/crypto.ts` 零用例；`providers-repo.test.ts:23` 只断言"字段非空"） | 密钥加解密零测试：明文落库也会绿，V-18 无回归网 | 06-tests 定 P1 → **P2**：无触发路径，属测试质量网缺口（把 P1-3/P1-21 的修复也一起暴露在无保护状态） |
+| P2-63 | `packages/server/test/`（`attachments/service.ts` 的 `assertPublicHttpUrl` 未导出；`url.test.ts:12-18` 只测开关） | SSRF 防护零测试，校验函数天然不可测 | 06-tests 定 P1 → **P2**，同上 |
+| P2-64 | `packages/server/test/http.test.ts:37` 等 | 路由层 HTTP 覆盖实测仅 12 条路径：`/api/auth/logout`、x-api-key/开放 API、429 登录限流、`/api/models/providers` 全族无测试 | 06-tests 定 P1 → **P2**，同上 |
+| P2-65 | `packages/server/test/moderation.test.ts:8-26` | 假测试：把 `filterText` 实现抄进测试、文件不 import 任何 `src/`，生产过滤逻辑零覆盖 | 06-tests 定 P1 → **P2**，同上 |
+
+| P2-66 | `packages/server/src/routes/settings.ts:61` | 改「时区」与「日程生成小时」不生效：cron 在启动时已固化，只有 `skillUpdateCron` 会重排 → 运维改了设置以为生效，实际要重启才变 | 01-core 定 P1 → **P2**：管理端配置项不生效（体验/单点失效类）。**依据分区 findings 转记，本条本文未重复读码** |
+| P2-67 | `packages/server/src/platforms/adapters/discord.ts:150` | 未实现 RESUME（op 6）：每次重连都丢弃断线窗口内的全部消息 | 11-platforms 定 P1 → **P2**：需平台侧断线才触发，属消息可靠性缺陷。**依据分区 findings 转记，本条本文未重复读码** |
+| 定级修正 | `packages/server/src/agent/shell.ts:17-49,107`（正文 P1-4） | 任务书的校准点明确要求"shell 按 P2 纵深防御级，不要写成可远程利用的 RCE" | **P1-4 改计 P2**：前置是"已被运营授权的用户"，正文写作 P1 属虚高；其内容（黑名单可绕过、`exec` 继承 `JWT_SECRET`/`ENCRYPTION_KEY`）不变，仍应在下一轮按 B 清单重写执行器 |
+
+> 若 captain 认为"安全修复无回归网"应按 P1 计，只需把 P2-62~P2-65 上提为 P1，结论不变、仅影响计数。P2-66/P2-67 只作补记，未纳入修复清单。
+
+另有三条 08-services 的 P1 在初稿中已载入但降为 P2，此处补记理由（条目无需新增）：`updater/service.ts:349-387` 自更新无回滚 → P2-46、`routes/conversations.ts:132-138` index 非整数致 `slice(NaN)` 清空会话 → P2-41、`routes/logs.ts:193-214` 脱敏漏 `userText` → P2-42，三者均需管理员认证。
+
+### 8.3 账目订正
+
+1. **P1-5 漏账**：`memory/profile.ts:62-69` 的 habits 类型不校验（模型输出直接当 `string[]` 用）既不在六.A 修复清单，也不在"本轮明确不做"表——违反本报告自订的"不允许静默跳过"。复核 `a33ad5f` 确认 `memory/profile.ts` 未被改动，当前代码仍无 `Array.isArray` 兜底（`profile.ts:64` 仍是 `parsed.activeHours?.length ? …`）。处置二选一：补一条 A-25（约 6 行 + 1 条单测），或移入"不做"表并写明理由。
+2. **单测数量**：头部"194/189"为初稿数字；t9 终版实跑为 **207 个用例 / 207 通过 / 0 skipped**（`pb-test.ps1` → `run-tests.mjs`，Node 20 + ABI115，5.56s），与 `grep -c "^test("` 一致，无用例被静默跳过。
+3. **P2 条数**：正文 P2 节实际编号到 58 条（A 清单引用的 P2-50~58 以正文编号为准），初稿在头部与 P2 小标题写的"52 条"是更早的去重口径，已过时。
+4. **A 清单编号**：A-14 之后直接 A-16，A-15 全文零引用（纯跳号，无内容缺失）。
+5. **初稿漏并的分区 P1（已在本节 8.1 全部补齐）**：初稿只并入了 P0 与部分 P1，以下 7 条分区 P1 在初稿正文里完全没有出现——01-core 的 `TRUST_PROXY` 与 `AGENT_SHELL_PREFIX`（→ P1-17/P1-18）、01-core 的 `ADMIN_PASSWORD_HASH` 格式错回退默认口令（→ P1-19）、05-llm 的密钥跨协议复用（→ P1-20）、11-platforms 的飞书回调可重放（→ P1-21）、10-admin-b 的 Memories 切角色写旧用户记忆与 Conversations 双击删错（→ P1-22/P1-23）。逐条均已由撰写者读码复核，证据片段见 8.1。
+
+### 8.4 分区索引计数订正（按终版分区文件重算）
+
+| 分区 | 初稿索引 | 终版实测（P0/P1/P2/P3） |
+| --- | --- | --- |
+| 02-infra | 0/0/4/7 | **0/5/6/8** |
+| 06-tests | 0/0/4/6 | **0/4/11/10** |
+| 08-services | 0/3/8/6 | **0/4/15/10** |
+| 12-admin-c | 0/0/7/8 | **0/0/6/17** |
+| 其余 8 个分区 | —— | 与初稿索引一致 |
+
+终版原始合计 **P0×4 / P1×37 / P2×149 / P3×166 = 356 条**；去重合并后正文为 P0×3 / P1×22（8.1 共追加 7 条，另 P1-4 改计 P2）/ P2×68（8.2 共追加 10 条，含 P1-4 移入）/ P3×44。
+
+---
+
+## 九、第三 / 四轮修复与残留台账（评审驱动）
+
+第二轮提交（`a33ad5f`）之后的独立评审用**可复现 PoC**（mock fetch、12 种 SSRF 地址写法、畸形哈希、数组脱敏实测）在第二轮修复里找出「修了但没修全」与漏账，因此追加了服务端 t20/t21 与管理端 t23/t25/t27。本节记录这些追加修复，以及**仍未修**的残留——两者都属于交付的一部分。
+
+### 9.1 追加修复（随第二次提交）
+
+| 领域 | 条目 | 位置 | 改成了什么 |
+| --- | --- | --- | --- |
+| 服务端 | P1-19 口令哈希格式 | `utils/password.ts`、`config.ts` | `isHashed` 由「前缀判断」改「整体格式校验」；值里含 `$` 但不合法即 fail-closed（不再回退明文默认口令）；启动自检新增独立告警 |
+| 服务端 | P1-20 密钥跨协议复用 | `db/repos/models.ts`、`routes/models.ts`、`utils/url.ts` | 根因在仓储层 `normalizeBase` 丢协议，补 `schemeOf`/`sameBase`（scheme+host+port+path），一次修好两个调用点，而非分别打补丁 |
+| 服务端 | P1-21 飞书重放 / botId oracle | `platforms/util.ts`、`feishu.ts` | 钉钉的 `botId:msgId` 去重结构提升为共享实现供两家复用；`url_verification` 的 challenge 移到凭据校验之后 |
+| 服务端 | P0-2 回调无限流 | `routes/platforms.ts` | 复用既有 `RateLimiter`，维度 `botId:ip`，60s/120 次，超限 429 + `Retry-After`，限流在业务之前 |
+| 服务端 | 钉钉出站逐跳复检 | `utils/url.ts`、`dingtalk.ts`、`attachments/service.ts` | 抽出共享 `fetchPublic`（`redirect:"manual"` + 每跳 `assertPublicHttpUrl` + Location 补全 + 上限 2 跳），attachments 删掉本地副本改用同一实现；断言「302 到 169.254.169.254 必须拒绝且 `calls===1`」 |
+| 服务端 | 日志脱敏数组形态 | `routes/logs.ts` | 根因是敏感键只在 `typeof==="string"` 时脱敏，`{text:["用户原话"]}` 会原样泄漏；现「全字符串数组」降为 `{count, chars}`，对象数组继续递归 |
+| 服务端 | IPv4-compatible 私网 | `utils/url.ts` | `[::127.0.0.1]`→`::7f00:1`、`::a9fe:a9fe`、`::a00:1` 三条此前全部放行；补 compat 分支并与 mapped 共用 `hexToIpv4`，公网地址不误伤 |
+| 服务端 | Bearer 认证覆盖 | `test/http.test.ts` | 选择补用例而非删分支（保留管理端程序化调用路径），正反向各一条 |
+| 管理端 | C0 fetch 异常映射 | `lib/api.ts` | 超时/断网映射为中文 `ApiError`；服务端错误体 message 优先保留；外部取消原样抛出（`isAbortError` 语义不破） |
+| 管理端 | C1/C2 长任务超时 | `lib/api.ts` | `refreshMetadata`/`discoverModels`/`applyUpdate` 等改走 `requestLong`；`requestLong` 由「永不超时」改为有上界（先把 20s 误断换成「可能永不断」，再补上界） |
+| 管理端 | C3 错误边界 | `App.tsx`、`ErrorBoundary.tsx` | 内层 key 改 `pathname + search`；外层另加无 key 边界兜住 Layout 自身崩溃 |
+| 管理端 | D1/D2 同类误断 | `lib/api.ts` | `runProactive`（服务端 `provider.chat` 可达 120s）、`checkUpdate`（`git fetch` 60s）以及同链路的 `runDaily`、`personaConsistency` 一并改 `requestLong` |
+| 管理端 | D3/D4 流式与 body | `lib/api.ts` | `simulateStream` 的 fetch 与 `reader.read()` 接 `toApiError`/`toStreamError`；`res.text()`/`res.blob()` 补 try/catch，断流不再抛原生 `TypeError: terminated` |
+
+### 9.2 残留台账（未修，已核实）
+
+完整清单（file:line + 后果）在 t22（服务端 15 条：8 medium / 7 low）与 t26（管理端 19 条：2 P1 / 8 medium / 9 low）的任务记录中。要点：
+
+- **medium（服务端）**：`feishu.ts` 与 `slack.ts` 的 `sendImage` 直接 fetch `image.url`，未做公网校验——与钉钉/附件属同一 SSRF 类。未修原因：该 URL 来自绘画 provider 响应（管理员可配），非远程未认证可控，故不构成 blocker；共享的 `fetchPublic` 已就绪，下次约 2 行可修。
+- **medium（服务端）**：`utils/http.ts` 的 body 阶段无超时（响应头到达即清 timer），慢速响应的体积与时长均不受控。
+- **medium（管理端）**：`Dashboard` 的 `?? 100` 会在接口失败时把「平均一致性」显示成满分；`Bots` 轮询 5 个接口全静默；`OpenApi` 撤销/删除密钥无 catch（失败仍提示已删除）；`Memories` 的 trigger 无 catch/loading；`Logs`/`Stats`/`Memories` 筛选无序号保护；`Logs` 关键字逐字触发全表查询；`App.tsx` 外层边界无 key（Layout 崩溃后需手动重试）。
+- **P1（架构级，报告 §六 B 已列）**：`Memories.tsx` 切角色未清派生状态（会写入旧用户记忆）、提示词注入（P1-7）、消息流水线并发（P1-9/P1-10）。其中 Conversations 双击删错本轮由收尾任务处理。
+
+### 9.3 收口决定
+
+修复轮次到此为止：**只对 blocker/high 继续修**，medium/low 一律进上方台账。终审签字结果——服务端 t22 **pass**（227 单测全绿、5 条声明按内容锚点逐条落在当前字节）、管理端 t26 **pass**。
+
+### 9.4 方法论教训（值得留档）
+
+「把实现改坏、测试变红」这个证据本身也可能是假的：
+
+1. t20 初版断言用 `handled` 计数，但真实 `handleMessage` 因事件结构不完整提前 return，两次计数都是 0 → 断言恒真，改坏也不红；
+2. t21 初版三条变异中有**两条 replace 未真正生效**，文件没变、测试自然仍绿，差点据此判定「测试有效」。
+
+两处都靠「写入后校验内容确实改变 + 事后 grep 无变异残留」才纠正。结论：变异测试必须验证「变异确实发生了」，否则连证据链都是伪造的。
+
+---
+
 ## 附：分区 findings 索引
 
 | 分区 | 内容 | 原始条数（P0/P1/P2/P3） |
 | --- | --- | --- |
 | 01-core | app/auth/config/utils/settings/setup/routes(auth,setup,settings) | 1/4/9/12 |
-| 02-infra | Dockerfile/compose/CI/根配置/.env.example/启动脚本/docs 一致性 | 0/0/4/7 |
+| 02-infra | Dockerfile/compose/CI/根配置/.env.example/启动脚本/docs 一致性 | 0/5/6/8 |
 | 03-db | 迁移 + 20 个 repo | 0/2/13/12 |
 | 04-memory | 记忆/主动消息/cron/统计 | 0/3/21/12 |
 | 05-llm | 17 个 LLM 文件 + models 路由 | 0/2/13/15 |
-| 06-tests | 33 个测试 + 测试基础设施 | 0/0/4/6 |
+| 06-tests | 33 个测试 + 测试基础设施 | 0/4/11/10 |
 | 07-pipeline | 消息流水线/persona/agent/context | 0/5/16/12 |
-| 08-services | updater/routes/logs/conversations/personas/open-api/search/skills/moderation/painting/attachments/scripts | 0/3/8/6 |
+| 08-services | updater/routes/logs/conversations/personas/open-api/search/skills/moderation/painting/attachments/scripts | 0/4/15/10 |
 | 09-admin-a | Settings/Setup/Models/Personas | 0/2/13/19 |
 | 10-admin-b | Memories/Bots/Logs/Conversations/Dashboard/OpenApi/Skills/Stats/Login/App/index.css | 0/2/13/30 |
 | 11-platforms | 6 个平台适配器 + qq + bots 路由 | 3/4/13/9 |
-| 12-admin-c | api/types/auth/setup/Layout/组件/构建配置 | 0/0/7/8 |
-| **合计** | | **4/27/134/148 = 313** |
+| 12-admin-c | api/types/auth/setup/Layout/组件/构建配置 | 0/0/6/17 |
+| **合计** | | **4/37/149/166 = 356** |
 
-> 说明：合计里的 P0×4 与正文 P0×3 的差异来自 01-core 的"默认口令"条——正文按"需要运维未改默认口令"降为 P1-11 之外的独立说明（见下）。P1/P2/P3 的正文数量少于原始条数，因为同根因条目已合并。
+> 说明：合计里的 P0×4 与正文 P0×3 的差异来自 01-core 的"默认口令"条——正文按"需要运维未改默认口令"降为 P1-11 之外的独立说明（见下）。P1/P2/P3 的正文数量少于原始条数，因为同根因条目已合并。本表已按第八节 8.4 的分区终版计数重算（初稿快照为 4/27/134/148 = 313）。

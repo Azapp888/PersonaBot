@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { SetupProvider, useSetup } from "@/lib/setup";
 import { ToastProvider } from "@/components/ui/toast";
@@ -58,19 +58,23 @@ function SetupUnavailable({ message }: { message: string }) {
 function Protected() {
   const { username, ready } = useAuth();
   const { status, loading, error } = useSetup();
+  const location = useLocation();
   if (!ready) return <ScreenLoading />;
   if (!username) return <Navigate to="/login" replace />;
   if (loading) return <ScreenLoading />;
   if (!status && error) return <SetupUnavailable message={error} />;
   if (status && !status.initialized) return <Navigate to="/setup" replace />;
   return (
-    <Layout>
-      <ErrorBoundary>
-        <Suspense fallback={<PageFallback />}>
-          <Outlet />
-        </Suspense>
-      </ErrorBoundary>
-    </Layout>
+    // 外层兜住 Layout 自身；内层按「路径 + 查询串」作 key，切页面或改筛选都会重挂复位
+    <ErrorBoundary>
+      <Layout>
+        <ErrorBoundary key={`${location.pathname}${location.search}`}>
+          <Suspense fallback={<PageFallback />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
+      </Layout>
+    </ErrorBoundary>
   );
 }
 

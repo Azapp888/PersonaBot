@@ -30,7 +30,7 @@ if errorlevel 1 (
 
 if not exist node_modules (
   echo [personabot] Installing dependencies...
-  call pnpm install
+  call pnpm install --frozen-lockfile
 )
 
 if "%~1"=="dev" (

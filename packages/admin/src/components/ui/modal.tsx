@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect } from "react";
+import { useEffect, useId } from "react";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -35,9 +35,11 @@ export function Modal({
     };
   }, [open, onClose]);
 
+  // 每实例唯一：硬编码 id 在同页两个 Modal 同时渲染时会让 aria-labelledby 指错标题。
+  const titleId = useId();
+
   if (!open) return null;
   const widths = { sm: "sm:max-w-md", md: "sm:max-w-xl", lg: "sm:max-w-3xl", xl: "sm:max-w-5xl" };
-  const titleId = "modal-title";
   return (
     <div
       className="fixed inset-0 z-50 flex items-stretch justify-center bg-ink/60 backdrop-blur-[2px] sm:items-start sm:overflow-y-auto sm:p-8"

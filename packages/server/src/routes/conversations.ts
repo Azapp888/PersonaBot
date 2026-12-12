@@ -20,6 +20,19 @@ function messageText(message: ChatMessage): string {
   return typeof message.content === "string" ? message.content : contentToText(message.content);
 }
 
+/**
+ * 解析消息下标：必须是 >= 0 的整数。
+ *
+ * 旧实现只判断 `index == null`，于是 `"abc"` / NaN 会一路传到 repo：
+ * `slice(NaN)` 等价于 `slice(0)` → 整段会话被清空，属于不可撤销的数据丢失。
+ */
+function parseMessageIndex(raw: unknown): number | null {
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(n) || n < 0) return null;
+  return n;
+}
+
 /** 删除消息后让滚动摘要失效，避免下标错位。 */
 function resetSummary(personaId: string, userId: string): void {
   const existing = contextRepo.find(personaId, userId);
@@ -113,17 +126,18 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.delete("/api/conversations/message", { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = request.body as PairBody | undefined;
     const pair = parsePair(body);
-    if (!pair || body?.index == null) {
+    const index = parseMessageIndex(body?.index);
+    if (!pair || index === null) {
       return reply.code(400).send({ error: "bad_request", message: "personaId/userId/index 必填" });
     }
-    const removed = conversationRepo.deleteAt(pair.personaId, pair.userId, body.index);
+    const removed = conversationRepo.deleteAt(pair.personaId, pair.userId, index);
     if (!removed) return reply.code(404).send({ error: "not_found", message: "消息不存在" });
-    const result = invalidateRemoved(pair.personaId, pair.userId, [removed], body.purgeMemories === true);
+    const result = invalidateRemoved(pair.personaId, pair.userId, [removed], body!.purgeMemories === true);
     resetSummary(pair.personaId, pair.userId);
     auditFromRequest(request, "conversation.delete_message", pair.personaId, {
       userId: pair.userId,
-      index: body.index,
-      purgeMemories: body.purgeMemories === true,
+      index,
+      purgeMemories: body!.purgeMemories === true,
     });
     return { ok: true, removed: 1, ...result };
   });
@@ -132,16 +146,22 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.delete("/api/conversations/from", { preHandler: [app.authenticate] }, async (request, reply) => {
     const body = request.body as PairBody | undefined;
     const pair = parsePair(body);
-    if (!pair || body?.index == null) {
+    const index = parseMessageIndex(body?.index);
+    if (!pair || index === null) {
       return reply.code(400).send({ error: "bad_request", message: "personaId/userId/index 必填" });
     }
-    const removed = conversationRepo.deleteFrom(pair.personaId, pair.userId, body.index);
-    const result = invalidateRemoved(pair.personaId, pair.userId, removed, body.purgeMemories === true);
+    // 越界（等于/超过消息条数）说明调用方状态过期，拒绝而不是静默删空。
+    const total = conversationRepo.find(pair.personaId, pair.userId)?.messages.length ?? 0;
+    if (index > total) {
+      return reply.code(400).send({ error: "bad_request", message: "index 超出会话消息范围" });
+    }
+    const removed = conversationRepo.deleteFrom(pair.personaId, pair.userId, index);
+    const result = invalidateRemoved(pair.personaId, pair.userId, removed, body!.purgeMemories === true);
     resetSummary(pair.personaId, pair.userId);
     auditFromRequest(request, "conversation.delete_from", pair.personaId, {
       userId: pair.userId,
-      index: body.index,
-      purgeMemories: body.purgeMemories === true,
+      index,
+      purgeMemories: body!.purgeMemories === true,
     });
     return { ok: true, removed: removed.length, ...result };
   });

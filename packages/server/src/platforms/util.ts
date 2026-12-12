@@ -53,3 +53,32 @@ export function fallbackTarget(event: {
   }
   return { kind: event.type, guildId: event.guildId, channelId: event.channelId };
 }
+
+/**
+ * 入站回调的短窗口去重（进程内，够用于重放与平台重复投递）。
+ *
+ * 钉钉与飞书共用这一份结构：签名/加密只能证明「报文来自平台」，不能证明「不是旧报文」。
+ * key 统一为 `${botId}:${msgId}`，窗口 10 分钟，超限时先清过期、再整体重置避免无限增长。
+ */
+const DEDUP_TTL_MS = 10 * 60 * 1000;
+const DEDUP_MAX_ENTRIES = 5000;
+const seenMessages = new Map<string, number>();
+
+/** 记录并判断是否首次见到该消息；返回 false 表示窗口内重复（应丢弃）。 */
+export function rememberInboundMessage(botId: string, msgId: string): boolean {
+  const now = Date.now();
+  if (seenMessages.size > DEDUP_MAX_ENTRIES) {
+    for (const [k, exp] of seenMessages) if (exp <= now) seenMessages.delete(k);
+    if (seenMessages.size > DEDUP_MAX_ENTRIES) seenMessages.clear();
+  }
+  const key = `${botId}:${msgId}`;
+  const exp = seenMessages.get(key);
+  if (exp !== undefined && exp > now) return false;
+  seenMessages.set(key, now + DEDUP_TTL_MS);
+  return true;
+}
+
+/** 仅供测试：清空去重窗口。 */
+export function clearInboundDedup(): void {
+  seenMessages.clear();
+}

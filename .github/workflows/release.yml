@@ -58,19 +58,19 @@ jobs:
           Copy-Item -Path @("package.json", "pnpm-workspace.yaml", ".env.example", "README.md") -Destination $root -Force
           Copy-Item -Path "docs" -Destination "$root\docs" -Recurse -Force
 
-          # 必须删掉 pnpm 生成的 node_modules，否则 npm 会误判依赖已满足，
-          # 只保留直接依赖、漏掉 pino 等包的传递依赖，导致安装包启动失败。
-          Remove-Item "packages\server\node_modules" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "packages\server\package-lock.json" -Force -ErrorAction SilentlyContinue
-
-          # 使用 npm 生成扁平的生产依赖目录，避免把 pnpm 的 workspace 链接带进安装包。
-          Push-Location "packages\server"
+          # 生产依赖必须按 pnpm-lock.yaml 解析，不能用无锁 `npm install` 重解析——
+          # 那会让发行包里的依赖版本与 CI/锁文件脱钩（上游发一个恶意 patch 就会直接进用户的安装包）。
+          # node-linker=hoisted 让产物是真实目录而非符号链接/联接，可直接压进 zip。
+          $dep = Join-Path $PWD "prod-deps"
+          $env:npm_config_node_linker = "hoisted"
           try {
-            npm install --omit=dev --no-audit --no-fund
+            pnpm --filter "@personabot/server" deploy --prod $dep
+            if ($LASTEXITCODE -ne 0) { throw "pnpm deploy failed with exit code $LASTEXITCODE" }
           } finally {
-            Pop-Location
+            Remove-Item Env:\npm_config_node_linker -ErrorAction SilentlyContinue
           }
-          Copy-Item -Path "packages\server\node_modules" -Destination "$root\packages\server\node_modules" -Recurse -Force
+          Copy-Item -Path "$dep\node_modules" -Destination "$root\packages\server\node_modules" -Recurse -Force
+          Remove-Item $dep -Recurse -Force -ErrorAction SilentlyContinue
 
           # 内置 Node.js 运行时，目标机器无需预装 Node。
           Copy-Item -Path (Get-Command node).Source -Destination "$root\node\node.exe" -Force
@@ -184,11 +184,11 @@ jobs:
           cp package.json pnpm-workspace.yaml .env.example README.md "$NAME/"
           cp -r docs "$NAME/docs"
 
-          # 扁平化生产依赖，避免 pnpm workspace 链接在目标机器上失效。
-          # 先删掉 pnpm 的 node_modules，否则 npm 会误判依赖已满足，漏装传递依赖。
-          rm -rf packages/server/node_modules packages/server/package-lock.json
-          (cd packages/server && npm install --omit=dev --no-audit --no-fund)
-          cp -r packages/server/node_modules "$NAME/packages/server/node_modules"
+          # 生产依赖按 pnpm-lock.yaml 解析（不再用无锁 npm install 重解析，避免产物与锁文件脱钩）。
+          # node-linker=hoisted → 真实目录而非符号链接，可直接打进 tar。
+          npm_config_node_linker=hoisted pnpm --filter "@personabot/server" deploy --prod prod-deps
+          cp -r prod-deps/node_modules "$NAME/packages/server/node_modules"
+          rm -rf prod-deps
 
           # 内置 Node.js 运行时。
           cp "$(command -v node)" "$NAME/node/node"

@@ -1,6 +1,7 @@
 import { config as loadEnv } from "dotenv";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isHashed } from "./utils/password";
 
 loadEnv();
 
@@ -51,6 +52,22 @@ const DEFAULT_ADMIN_PASSWORD = INSECURE_DEFAULTS.adminPassword[0];
 const DEFAULT_JWT_SECRET = INSECURE_DEFAULTS.jwtSecret[0];
 const DEFAULT_ENCRYPTION_KEY = INSECURE_DEFAULTS.encryptionKey[0];
 
+/**
+ * 解析 TRUST_PROXY：空 = 关闭；数字 / "true" = 信任最近 N 跳；其余（IP、CIDR、逗号列表）= 可信代理地址。
+ *
+ * 曾经的实现是 `=== "1"` 然后当成布尔 `true`，而布尔 true 在 Fastify 语义里是「信任全部代理」，
+ * 会取 X-Forwarded-For 的最左值（客户端可自填）作为 request.ip，等于把 IP 维度限流交给攻击者。
+ * 另外 "true" 这种常见写法以前被静默忽略，导致反向代理后所有请求都是同一个 IP。
+ */
+export function parseTrustProxy(raw: string): boolean | number | string {
+  const value = raw.trim();
+  if (!value) return false;
+  if (/^\d+$/.test(value)) return Number(value);
+  if (value.toLowerCase() === "true") return 1; // 与 "1" 等价：只信任一跳
+  return value;
+}
+
+
 export const config = {
   nodeEnv: str("NODE_ENV", "development"),
   get isProd(): boolean {
@@ -77,9 +94,12 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
 
-  // 仅当服务部署在可信反向代理之后时才设置（如 "1" 或可信网段，参考 Fastify trustProxy）。
-  // 默认关闭：全开会让客户端伪造 X-Forwarded-For 绕过基于 IP 的登录限流。
-  trustProxy: str("TRUST_PROXY", "") === "1",
+  // 仅当服务部署在可信反向代理之后时才设置（参考 Fastify trustProxy）：
+  //   ""（默认）→ false，不信任任何转发头
+  //   "1" / "2" / "true" → 跳数（信任最近 N 跳）；**不要**映射成布尔 true，那等于信任全部代理，
+  //                        客户端自填的 X-Forwarded-For 最左值就会被当作真实 IP，从而绕过登录限流
+  //   10.0.0.0/8 / 逗号列表 → 原样交给 Fastify 当可信代理地址
+  trustProxy: parseTrustProxy(str("TRUST_PROXY", "")),
 
   dataDir: resolveDir(str("DATA_DIR", "./data")),
   logDir: resolveDir(str("LOG_DIR", "./logs")),
@@ -114,7 +134,10 @@ export const config = {
     guardrailEnabled: true,
     fileHandlingEnabled: true,
     fileMaxBytes: num("FILE_MAX_BYTES", 2_000_000),
-    agentShellPrefix: str("AGENT_SHELL_PREFIX", "/sh"),
+    // 聊天里的命令前缀。**显式留空 = 关闭前缀命令入口**（与 .env.example / README 的说明一致）；
+    // 只有完全未设置该环境变量时才回退到默认 "/sh"。不能用 str()：它会把 "" 当成「未设置」，
+    // 于是「清空前缀」反而恢复成 /sh，安全开关失效。
+    agentShellPrefix: process.env.AGENT_SHELL_PREFIX === undefined ? "/sh" : process.env.AGENT_SHELL_PREFIX.trim(),
     agentShellTimeoutMs: num("AGENT_SHELL_TIMEOUT_MS", 15000),
     agentShellMaxOutputChars: num("AGENT_SHELL_MAX_OUTPUT_CHARS", 3500),
     // 允许使用服务器 Agent 的用户白名单（逗号/换行分隔的 QQ 号）。
@@ -174,7 +197,12 @@ function isPlaceholder(list: readonly string[], value: string): boolean {
  */
 export function securityIssues(): string[] {
   const issues: string[] = [];
-  // 配置了 ADMIN_PASSWORD_HASH 时明文密码不再参与校验，「默认密码」的风险也随之消失。
+  // 配置了**合法**的 ADMIN_PASSWORD_HASH 时明文密码不再参与校验，「默认密码」的风险随之消失。
+  // 但「非空且格式非法」不等于已加固：那种值既不参与哈希校验，又会让下面的默认口令检查被跳过，
+  // 结果是一个谁都没告警的半配置状态，必须单独报出来。
+  if (config.admin.passwordHash && !isHashed(config.admin.passwordHash)) {
+    issues.push("ADMIN_PASSWORD_HASH 格式非法（应为 scrypt$<saltHex>$<hashHex>），该值不会被接受，登录将失败");
+  }
   if (!config.admin.passwordHash && isPlaceholder(INSECURE_DEFAULTS.adminPassword, config.admin.password)) {
     issues.push("ADMIN_PASSWORD 仍为默认值 changeme");
   }

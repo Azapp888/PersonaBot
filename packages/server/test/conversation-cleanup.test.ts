@@ -75,3 +75,28 @@ test("inspectReply：拦截空回复、复读、提示词泄露与角色前缀",
   assert.equal(inspectReply("assistant: 我在呢")[0]?.code, "role_prefix");
   assert.equal(inspectReply("正常语气\u0000\u0001")[0]?.code, "control_chars");
 });
+
+test("conversationRepo：NaN / 负数下标不得删除任何消息", async () => {
+  const { conversationRepo } = await import("../src/db/repos/conversations");
+  const personaId = "p_index_guard";
+  const userId = "u_index_guard";
+
+  conversationRepo.append(personaId, userId, [
+    { role: "user", content: "m0", timestamp: 1 },
+    { role: "assistant", content: "m1", timestamp: 2 },
+    { role: "user", content: "m2", timestamp: 3 },
+  ]);
+
+  // NaN 是旧实现里最危险的值：splice/slice(NaN) 等价于 (0)，会清空整段会话。
+  assert.equal(conversationRepo.deleteAt(personaId, userId, Number.NaN), null);
+  assert.deepEqual(conversationRepo.deleteFrom(personaId, userId, Number.NaN), []);
+  // 负数：deleteFrom 里的 Math.max(0, ...) 会把它夹成 0，同样会清空全部。
+  assert.equal(conversationRepo.deleteAt(personaId, userId, -1), null);
+  assert.deepEqual(conversationRepo.deleteFrom(personaId, userId, -1), []);
+
+  assert.deepEqual(
+    conversationRepo.find(personaId, userId)?.messages.map((m) => m.content),
+    ["m0", "m1", "m2"],
+    "非法下标不得删除任何消息",
+  );
+});

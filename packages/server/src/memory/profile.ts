@@ -38,11 +38,32 @@ function heuristicHabits(personaId: string, userId: string, since: number): User
   };
 }
 
+/**
+ * 把「模型输出的 JSON」或「库里已有的脏数据」规整成合法 UserHabits。
+ *
+ * 这些字段最终会被 `.join()` / `.map()` 使用，一旦不是字符串数组就会在
+ * syncMemoryFiles → generateFileContents 里抛 TypeError，且该函数在 try 之外，
+ * 结果是**该用户此后每条消息都崩**、UI 也无法恢复（要改库）。因此每层都兜底。
+ */
+export function normalizeHabits(raw: unknown, fallback: UserHabits): UserHabits {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Partial<UserHabits>;
+  const strArray = (v: unknown, fb: string[]): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : fb;
+  return {
+    activeHours: strArray(obj.activeHours, fallback.activeHours),
+    expressions: strArray(obj.expressions, fallback.expressions),
+    interests: strArray(obj.interests, fallback.interests),
+    emotionTriggers: strArray(obj.emotionTriggers, fallback.emotionTriggers),
+    summary: typeof obj.summary === "string" ? obj.summary : fallback.summary,
+  };
+}
+
 export async function extractUserHabits(persona: Persona, userId: string): Promise<UserHabits> {
   const since = addDays(new Date(), -14).getTime();
   const rows = logRepo.messagesSince(persona.id, userId, since);
   if (!rows.length) {
-    return profileRepo.ensure(persona.id, userId).habits;
+    // 读路径也兜底：历史脏数据可能已经落库，不能让它继续把消息处理带崩。
+    return normalizeHabits(profileRepo.ensure(persona.id, userId).habits, heuristicHabits(persona.id, userId, since));
   }
   const transcript = rows
     .map((r: any) => `${r.direction === "in" ? "用户" : "角色"}: ${r.content}`)
@@ -60,13 +81,8 @@ export async function extractUserHabits(persona: Persona, userId: string): Promi
     const result = await provider.chat(messages, { temperature: 0.2, maxTokens: 800 });
     const jsonText = result.content.replace(/```json|```/g, "").trim();
     const parsed = JSON.parse(jsonText) as Partial<UserHabits>;
-    const habits: UserHabits = {
-      activeHours: parsed.activeHours?.length ? parsed.activeHours : heuristic.activeHours,
-      expressions: parsed.expressions ?? [],
-      interests: parsed.interests ?? [],
-      emotionTriggers: parsed.emotionTriggers ?? [],
-      summary: parsed.summary ?? heuristic.summary,
-    };
+    // 模型输出不可信：字段类型必须逐个校验，缺省/畸形一律回退 heuristic。
+    const habits = normalizeHabits(parsed, heuristic);
     profileRepo.updateHabits(persona.id, userId, habits);
     return habits;
   } catch (err) {
