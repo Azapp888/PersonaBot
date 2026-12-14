@@ -5,12 +5,14 @@
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [安全修復報告](../REPORT-2026-12-05-security-audit.md)
 
-輕量級角色扮演 QQ Bot 管理系統。每個 QQ Bot 綁定一個角色人格（Persona），每次對話都以該角色的身份運行；人格提示詞、技能外掛、指令池、繪畫設定全部可在管理後台設定；記憶系統採用分層總結 + 時間感知架構；支援多 Bot 獨立運行。
+輕量級多平台角色扮演機器人管理系統。每個 Bot 綁定一個角色人格（Persona），每次對話都以該角色的身份運行；人格提示詞、技能外掛、指令池、繪畫設定全部可在管理後台設定；記憶系統採用分層總結 + 時間感知架構；支援多 Bot、多平台獨立運行。
+
+目前已接入 **QQ、Telegram、Discord、Slack、飛書、釘釘**。
 
 目前版本同時具備：
 
 - **供應商級模型管理**：依供應商卡片統一設定名稱 / Base URL / 金鑰，一鍵偵測並拉取可用模型，支援多模態能力掃描與真實品牌圖示；
-- **圖片與檔案理解**：支援 QQ 圖片、附件輸入，主模型不支援讀圖時自動改由視覺副模型轉述後重試；
+- **圖片與檔案理解**：支援各平台圖片、附件輸入，主模型不支援讀圖時自動改由視覺副模型轉述後重試；
 - **完整日誌體系**：訊息日誌記錄「說了什麼」，運行日誌記錄「做了什麼、耗時、為何失敗」，支援篩選、分頁與 JSON / Markdown 匯出；
 - **分層記憶與會話治理**：滾動摘要 + 滑動視窗 + 核心記憶 + 增量注入，配合會話逾時遷移與狀態護欄；
 - **首次安裝引導**：登入後若尚未初始化，會依序引導完成安全基線、接入模型、啟用模型與建立首個角色；已啟用模型的老庫升級不會被強制打斷。
@@ -43,7 +45,7 @@
 | 資料庫 | SQLite（better-sqlite3），內建遷移 |
 | 快取 | 記憶體快取 + 檔案快取（不引入 Redis） |
 | 定時任務 | node-cron |
-| QQ 接入 | QQ 官方機器人 API v2（HTTPS OpenAPI + WebSocket 閘道） |
+| 機器人接入 | 抽象適配層，支援 QQ / Telegram / Discord / Slack / 飛書 / 釘釘 |
 | AI 模型 | 統一 LLM Provider 介面（OpenAI 相容 / Anthropic / Google / 自訂 / Mock），內建供應商預設與模型自動偵測 |
 | 多模態 | 圖片直傳與視覺副模型降級（主模型拒絕圖片時自動轉述後重試） |
 | 部署 | 管理後台 + API 同程序掛載指定連接埠，支援 Docker / pm2 / systemd |
@@ -78,7 +80,8 @@ PersonaBot/
     │       │   ├── discover.ts  # 供應商模型自動偵測
     │       │   ├── vision*.ts   # 讀圖判定 / 掃描 / 轉述降級
     │       │   └── factory.ts   # 依角色 / Bot 設定解析 Provider
-    │       ├── qq/              # QQ Bot 接入
+    │       ├── qq/              # QQ 協定實作（token / client / gateway）
+    │       ├── platforms/       # 多平台適配層（catalog / manager / adapters）
     │       │   ├── token.ts     # access_token 取得與自動更新
     │       │   ├── client.ts    # OpenAPI 訊息發送 / 取得閘道
     │       │   ├── gateway.ts   # WebSocket 閘道（心跳 / 重連 / 事件解析）
@@ -254,7 +257,7 @@ node packages/server/dist/scripts/backup.js 20
 
 | 表 | 說明 |
 | --- | --- |
-| `bots` | QQ Bot 實例，ClientSecret 加密儲存，綁定 persona |
+| `bots` | 機器人實例，平台憑據加密儲存，綁定 persona |
 | `personas` | 角色人格定義包（提示詞 / 性格 / 技能 / 指令池 / 繪畫 / 模型設定） |
 | `models` | LLM 模型設定（Provider / API Key / Base / 溫度 / 最大 token / 讀圖 / 啟用） |
 | `providers` | 供應商級設定（名稱 / Base / 加密金鑰），支援尚無模型的空供應商 |

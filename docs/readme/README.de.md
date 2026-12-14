@@ -5,12 +5,14 @@
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Sicherheitsbericht (Chinesisch)](../REPORT-2026-12-05-security-audit.md)
 
-Leichtgewichtiges Verwaltungssystem für QQ-Rollenspiel-Bots. Jeder QQ-Bot ist an eine Persona gebunden und spricht immer in deren Identität. Prompts, Skill-Plugins, Befehlspools und Zeichnungseinstellungen lassen sich im Admin-Bereich konfigurieren. Das Gedächtnissystem nutzt geschichtete Zusammenfassungen mit Zeitbewusstsein, und mehrere Bots können unabhängig betrieben werden.
+Leichtgewichtiges Verwaltungssystem für Rollenspiel-Bots auf mehreren Plattformen. Jeder Bot ist an eine Persona gebunden und spricht immer in deren Identität. Prompts, Skill-Plugins, Befehlspools und Zeichnungseinstellungen lassen sich im Admin-Bereich konfigurieren. Das Gedächtnissystem nutzt geschichtete Zusammenfassungen mit Zeitbewusstsein, und mehrere Bots auf mehreren Plattformen können unabhängig betrieben werden.
+
+Unterstützt **QQ, Telegram, Discord, Slack, Feishu und DingTalk**.
 
 Die aktuelle Version bietet zusätzlich:
 
 - **Modellverwaltung pro Anbieter**: Name / Base-URL / Schlüssel je Anbieterkarte zentral konfigurieren, verfügbare Modelle mit einem Klick ermitteln, multimodale Fähigkeiten scannen und echte Marken-Icons verwenden;
-- **Bild- und Dateiverständnis**: akzeptiert QQ-Bilder und Anhänge; kann das Hauptmodell keine Bilder lesen, transkribiert ein Vision-Nebenmodell sie und die Anfrage wird erneut gesendet;
+- **Bild- und Dateiverständnis**: akzeptiert Bilder und Anhänge aller unterstützten Plattformen; kann das Hauptmodell keine Bilder lesen, transkribiert ein Vision-Nebenmodell sie und die Anfrage wird erneut gesendet;
 - **Vollständige Protokollierung**: Nachrichtenprotokolle halten „was gesagt wurde“ fest, Ausführungsprotokolle halten „was geschah, wie lange es dauerte und warum es fehlschlug“ fest, inklusive Filter, Seitenwechsel und JSON-/Markdown-Export;
 - **Geschichtetes Gedächtnis und Gesprächsführung**: rollierende Zusammenfassungen + Schiebefenster + Kerngedächtnis + inkrementelle Injektion, zusammen mit Sitzungs-Timeout-Migration und einer Status-Leitplanke;
 - **Einrichtungsassistent beim ersten Start**: Nach der Anmeldung wird eine nicht initialisierte Instanz durch Sicherheitsbasis, Anbieter-Einrichtung, Modellaktivierung und die erste Persona geführt; Upgrades mit bereits aktiven Modellen werden nicht hineingezwungen.
@@ -43,7 +45,7 @@ Die aktuelle Version bietet zusätzlich:
 | Datenbank | SQLite (better-sqlite3) mit integrierten Migrationen |
 | Cache | Speicher-Cache + Datei-Cache (kein Redis) |
 | Zeitsteuerung | node-cron |
-| QQ-Anbindung | Offizielle QQ-Bot-API v2 (HTTPS OpenAPI + WebSocket-Gateway) |
+| Bot-Anbindung | Abstraktionsschicht für QQ / Telegram / Discord / Slack / Feishu / DingTalk |
 | KI-Modelle | Einheitliche LLM-Provider-Schnittstelle (OpenAI-kompatibel / Anthropic / Google / benutzerdefiniert / Mock), Anbieter-Presets und automatische Modellerkennung |
 | Multimodal | Direkte Bildübertragung mit Rückfall auf ein Vision-Nebenmodell (erneuter Versuch nach Transkription, wenn das Hauptmodell Bilder ablehnt) |
 | Betrieb | Admin-Oberfläche und API im selben Prozess auf einem Port; Docker / pm2 / systemd |
@@ -78,7 +80,8 @@ PersonaBot/
     │       │   ├── discover.ts  # Automatische Modellerkennung beim Anbieter
     │       │   ├── vision*.ts   # Bildprüfung / Scan / Transkriptions-Rückfall
     │       │   └── factory.ts   # Provider aus Persona-/Bot-Konfiguration auflösen
-    │       ├── qq/              # QQ-Bot-Anbindung
+    │       ├── qq/              # QQ-Protokoll (Token / Client / Gateway)
+    │       ├── platforms/       # Multi-Plattform-Adapterschicht (catalog / manager / adapters)
     │       │   ├── token.ts     # access_token abrufen und erneuern
     │       │   ├── client.ts    # OpenAPI-Nachrichtenversand / Gateway-URL
     │       │   ├── gateway.ts   # WebSocket-Gateway (Heartbeat / Reconnect / Events)
@@ -253,7 +256,7 @@ node packages/server/dist/scripts/backup.js 20
 
 | Tabelle | Beschreibung |
 | --- | --- |
-| `bots` | QQ-Bot-Instanzen; ClientSecret verschlüsselt, Persona gebunden |
+| `bots` | Bot-Instanzen; Plattform-Zugangsdaten verschlüsselt, Persona gebunden |
 | `personas` | Persona-Definitionspakete (Prompt / Eigenschaften / Skills / Befehle / Zeichnung / Modellkonfiguration) |
 | `models` | LLM-Modellkonfiguration (Provider / API-Schlüssel / Base / Temperatur / maximale Tokens / Bild / Aktiv) |
 | `providers` | Konfiguration pro Anbieter (Name / Base / verschlüsselter Schlüssel); leere Anbieter erlaubt |

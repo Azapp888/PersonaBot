@@ -5,12 +5,14 @@
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Informe de seguridad (chino)](../REPORT-2026-12-05-security-audit.md)
 
-Sistema ligero de gestión de bots de QQ con juego de rol. Cada bot de QQ se vincula a una persona y siempre conversa con esa identidad. Los prompts, los plugins de habilidades, el conjunto de comandos y la configuración de dibujo se gestionan desde el panel de administración. El sistema de memoria usa resumen por capas con conciencia temporal y permite ejecutar varios bots de forma independiente.
+Sistema ligero de gestión de bots de rol multiplataforma. Cada bot se vincula a una persona y siempre conversa con esa identidad. Los prompts, los plugins de habilidades, el conjunto de comandos y la configuración de dibujo se gestionan desde el panel de administración. El sistema de memoria usa resumen por capas con conciencia temporal y permite ejecutar varios bots en varias plataformas de forma independiente.
+
+Actualmente compatible con **QQ, Telegram, Discord, Slack, Feishu y DingTalk**.
 
 La versión actual también incluye:
 
 - **Gestión de modelos por proveedor**: configura nombre / Base URL / clave en cada tarjeta de proveedor, descubre los modelos disponibles con un clic, analiza capacidades multimodales y usa iconos de marca reales;
-- **Comprensión de imágenes y archivos**: acepta imágenes y archivos adjuntos de QQ; si el modelo principal no puede leer imágenes, un modelo auxiliar de visión las transcribe y se reintenta la petición;
+- **Comprensión de imágenes y archivos**: acepta imágenes y archivos adjuntos de las plataformas compatibles; si el modelo principal no puede leer imágenes, un modelo auxiliar de visión las transcribe y se reintenta la petición;
 - **Registro completo**: los registros de mensajes guardan "qué se dijo" y los registros de ejecución guardan "qué ocurrió, cuánto tardó y por qué falló", con filtros, paginación y exportación a JSON / Markdown;
 - **Memoria por capas y gobierno de conversaciones**: resúmenes rodantes + ventana deslizante + memoria central + inyección incremental, junto con migración por expiración de sesión y una barrera de estado;
 - **Asistente de configuración inicial**: tras iniciar sesión, una instancia no inicializada se guía por la línea base de seguridad, la configuración del proveedor, la activación de modelos y la primera persona; las actualizaciones con modelos ya activos no se fuerzan al asistente.
@@ -43,7 +45,7 @@ La versión actual también incluye:
 | Base de datos | SQLite (better-sqlite3) con migraciones integradas |
 | Caché | Caché en memoria + caché de archivos (sin Redis) |
 | Tareas programadas | node-cron |
-| Integración con QQ | API oficial de bots de QQ v2 (HTTPS OpenAPI + pasarela WebSocket) |
+| Integración de bots | Capa de adaptación para QQ / Telegram / Discord / Slack / Feishu / DingTalk |
 | Modelos de IA | Interfaz unificada de LLM Provider (compatible con OpenAI / Anthropic / Google / personalizado / Mock), presets de proveedor y descubrimiento automático de modelos |
 | Multimodal | Envío directo de imágenes con respaldo a un modelo auxiliar de visión (reintento tras transcripción si el principal rechaza imágenes) |
 | Despliegue | Panel y API en el mismo proceso y puerto; compatible con Docker / pm2 / systemd |
@@ -78,7 +80,8 @@ PersonaBot/
     │       │   ├── discover.ts  # Descubrimiento de modelos del proveedor
     │       │   ├── vision*.ts   # Detección / escaneo / respaldo por transcripción
     │       │   └── factory.ts   # Resuelve el Provider desde la persona / el bot
-    │       ├── qq/              # Integración con bots de QQ
+    │       ├── qq/              # Protocolo QQ (token / cliente / pasarela)
+    │       ├── platforms/       # Capa de adaptación multiplataforma (catalog / manager / adapters)
     │       │   ├── token.ts     # Obtención y renovación de access_token
     │       │   ├── client.ts    # Envío de mensajes OpenAPI / URL de pasarela
     │       │   ├── gateway.ts   # Pasarela WebSocket (latido / reconexión / eventos)
@@ -253,7 +256,7 @@ node packages/server/dist/scripts/backup.js 20
 
 | Tabla | Descripción |
 | --- | --- |
-| `bots` | Instancias de bot de QQ; el ClientSecret se cifra y se vincula una persona |
+| `bots` | Instancias de bot; credenciales de plataforma cifradas y persona vinculada |
 | `personas` | Paquetes de definición de persona (prompt / rasgos / habilidades / comandos / dibujo / configuración de modelo) |
 | `models` | Configuración de modelos LLM (proveedor / clave API / base / temperatura / tokens máximos / visión / activo) |
 | `providers` | Configuración por proveedor (nombre / base / clave cifrada); se permiten proveedores vacíos |

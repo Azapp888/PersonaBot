@@ -5,12 +5,14 @@
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Security report (Chinese)](../REPORT-2026-12-05-security-audit.md)
 
-A lightweight role-play QQ bot management system. Each QQ bot is bound to a persona and always speaks in that persona's voice. Prompts, skill plugins, command pools and painting settings are all configurable from the admin console. The memory system uses layered summarization with time awareness, and multiple bots can run independently.
+A lightweight multi-platform role-play bot management system. Each bot is bound to a persona and always speaks in that persona's voice. Prompts, skill plugins, command pools and painting settings are all configurable from the admin console. The memory system uses layered summarization with time awareness, and multiple bots can run independently across multiple platforms.
+
+Currently supports **QQ, Telegram, Discord, Slack, Feishu and DingTalk**.
 
 The current version also provides:
 
 - **Provider-level model management**: configure name / Base URL / key per provider card, discover available models in one click, scan multimodal capabilities and use real brand icons;
-- **Image and file understanding**: accepts QQ images and attachments; when the primary model cannot read images, a vision side model transcribes them and the request is retried;
+- **Image and file understanding**: accepts images and attachments from any supported platform; when the primary model cannot read images, a vision side model transcribes them and the request is retried;
 - **Complete logging**: message logs record "what was said", run logs record "what happened, how long it took, why it failed", with filtering, paging and JSON / Markdown export;
 - **Layered memory and conversation governance**: rolling summaries + sliding window + core memory + incremental injection, together with session-timeout migration and a state guardrail;
 - **First-run setup wizard**: after login, an uninitialized instance is guided through the security baseline, provider setup, model enabling and the first persona; upgrades that already have models are not forced into the wizard.
@@ -43,7 +45,7 @@ The current version also provides:
 | Database | SQLite (better-sqlite3) with built-in migrations |
 | Cache | In-memory cache + file cache (no Redis) |
 | Scheduling | node-cron |
-| QQ integration | QQ official bot API v2 (HTTPS OpenAPI + WebSocket gateway) |
+| Bot integration | Adapter layer for QQ / Telegram / Discord / Slack / Feishu / DingTalk |
 | AI models | Unified LLM Provider interface (OpenAI-compatible / Anthropic / Google / custom / Mock), built-in provider presets and automatic model discovery |
 | Multimodal | Direct image input with vision side-model fallback (retry after transcription when the primary model rejects images) |
 | Deployment | Admin console and API served by the same process on one port; Docker / pm2 / systemd supported |
@@ -78,7 +80,8 @@ PersonaBot/
     │       │   ├── discover.ts  # Provider model discovery
     │       │   ├── vision*.ts   # Vision detection / scan / transcription fallback
     │       │   └── factory.ts   # Resolve Provider from persona / bot config
-    │       ├── qq/              # QQ bot integration
+    │       ├── qq/              # QQ protocol (token / client / gateway)
+    │       ├── platforms/       # multi-platform adapter layer (catalog / manager / adapters)
     │       │   ├── token.ts     # access_token retrieval and refresh
     │       │   ├── client.ts    # OpenAPI message sending / gateway URL
     │       │   ├── gateway.ts   # WebSocket gateway (heartbeat / reconnect / events)
@@ -253,7 +256,7 @@ node packages/server/dist/scripts/backup.js 20
 
 | Table | Description |
 | --- | --- |
-| `bots` | QQ bot instances; ClientSecret is encrypted and a persona is bound |
+| `bots` | Bot instances; platform credentials encrypted and persona bound |
 | `personas` | Persona definition bundles (prompt / traits / skills / commands / painting / model config) |
 | `models` | LLM model config (provider / API key / base / temperature / max tokens / vision / enabled) |
 | `providers` | Provider-level config (name / base / encrypted key); empty providers are allowed |

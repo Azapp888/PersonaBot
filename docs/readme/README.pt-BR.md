@@ -5,12 +5,14 @@
 
 [简体中文](README.md) | [English](README.en.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Português (Brasil)](README.pt-BR.md) | [Relatório de segurança (chinês)](../REPORT-2026-12-05-security-audit.md)
 
-Sistema leve de gerenciamento de bots de QQ com roleplay. Cada bot de QQ é vinculado a uma persona e sempre conversa com essa identidade. Prompts, plugins de habilidades, conjunto de comandos e configurações de desenho são configurados no painel de administração. O sistema de memória usa resumo em camadas com consciência temporal, e vários bots podem rodar de forma independente.
+Sistema leve de gerenciamento de bots de roleplay multiplataforma. Cada bot é vinculado a uma persona e sempre conversa com essa identidade. Prompts, plugins de habilidades, conjunto de comandos e configurações de desenho são configurados no painel de administração. O sistema de memória usa resumo em camadas com consciência temporal, e vários bots em várias plataformas podem rodar de forma independente.
+
+Suporta **QQ, Telegram, Discord, Slack, Feishu e DingTalk**.
 
 A versão atual também oferece:
 
 - **Gerenciamento de modelos por provedor**: configure nome / Base URL / chave em cada cartão de provedor, descubra os modelos disponíveis com um clique, analise capacidades multimodais e use ícones reais de marca;
-- **Compreensão de imagens e arquivos**: aceita imagens e anexos do QQ; se o modelo principal não conseguir ler imagens, um modelo auxiliar de visão as transcreve e a requisição é repetida;
+- **Compreensão de imagens e arquivos**: aceita imagens e anexos das plataformas suportadas; se o modelo principal não conseguir ler imagens, um modelo auxiliar de visão as transcreve e a requisição é repetida;
 - **Registro completo**: os logs de mensagens guardam "o que foi dito" e os logs de execução guardam "o que aconteceu, quanto tempo levou e por que falhou", com filtros, paginação e exportação em JSON / Markdown;
 - **Memória em camadas e governança de conversas**: resumos rolantes + janela deslizante + memória central + injeção incremental, junto com migração por expiração de sessão e uma barreira de estado;
 - **Assistente de configuração inicial**: após o login, uma instância não inicializada é guiada pela linha de base de segurança, configuração do provedor, ativação de modelos e criação da primeira persona; atualizações que já possuem modelos ativos não são forçadas ao assistente.
@@ -43,7 +45,7 @@ A versão atual também oferece:
 | Banco de dados | SQLite (better-sqlite3) com migrações integradas |
 | Cache | Cache em memória + cache em arquivo (sem Redis) |
 | Agendamento | node-cron |
-| Integração com QQ | API oficial de bots do QQ v2 (HTTPS OpenAPI + gateway WebSocket) |
+| Integração de bots | Camada de adaptação para QQ / Telegram / Discord / Slack / Feishu / DingTalk |
 | Modelos de IA | Interface unificada de LLM Provider (compatível com OpenAI / Anthropic / Google / personalizado / Mock), presets de provedor e descoberta automática de modelos |
 | Multimodal | Envio direto de imagens com fallback para modelo auxiliar de visão (nova tentativa após transcrição quando o principal recusa imagens) |
 | Implantação | Painel e API no mesmo processo e porta; Docker / pm2 / systemd |
@@ -78,7 +80,8 @@ PersonaBot/
     │       │   ├── discover.ts  # Descoberta de modelos do provedor
     │       │   ├── vision*.ts   # Detecção / varredura / fallback por transcrição
     │       │   └── factory.ts   # Resolve o Provider a partir da persona / do bot
-    │       ├── qq/              # Integração com bots do QQ
+    │       ├── qq/              # Protocolo QQ (token / cliente / gateway)
+    │       ├── platforms/       # Camada de adaptação multiplataforma (catalog / manager / adapters)
     │       │   ├── token.ts     # Obtenção e renovação do access_token
     │       │   ├── client.ts    # Envio de mensagens OpenAPI / URL do gateway
     │       │   ├── gateway.ts   # Gateway WebSocket (heartbeat / reconexão / eventos)
@@ -253,7 +256,7 @@ node packages/server/dist/scripts/backup.js 20
 
 | Tabela | Descrição |
 | --- | --- |
-| `bots` | Instâncias de bot do QQ; ClientSecret criptografado e persona vinculada |
+| `bots` | Instâncias de bot; credenciais da plataforma criptografadas e persona vinculada |
 | `personas` | Pacotes de definição de persona (prompt / traços / habilidades / comandos / desenho / configuração de modelo) |
 | `models` | Configuração de modelos LLM (provedor / chave de API / base / temperatura / tokens máximos / visão / ativo) |
 | `providers` | Configuração por provedor (nome / base / chave criptografada); provedores vazios são permitidos |
