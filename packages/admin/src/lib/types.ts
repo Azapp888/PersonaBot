@@ -399,6 +399,8 @@ export interface AppSettings {
   proactivePlanMaxQuota: number;
   updateRepoUrl: string;
   updateBranch: string;
+  /** 更新镜像来源：auto（按地域）/ atomgit / github / custom。 */
+  updateMirrorSource: string;
   visionFallbackModelId: string;
   /** 全局模型（models 表 id）：记忆总结 / 上下文压缩 / 日程 / 画像 / 主动规划等后台任务统一使用。 */
   globalModelId: string;
@@ -483,6 +485,46 @@ export interface UpdateInfo {
   message: string;
   guidance: string | null;
   canAutoUpdate: boolean;
+  /** 部署地域检测结果（决定从哪个镜像更新）。 */
+  region?: RegionInfo;
+  /** 本次实际使用的镜像。 */
+  mirror?: ResolvedMirror;
+}
+
+/** 部署地域检测结果：国内优先 AtomGit，境外走 GitHub。 */
+export interface RegionInfo {
+  isChina: boolean;
+  country: string | null;
+  ip: string | null;
+  source: "ip" | "probe" | "default" | "override";
+  message: string;
+  checkedAt: number;
+}
+
+/** 解析后的更新镜像。 */
+export interface ResolvedMirror {
+  url: string;
+  mirror: "atomgit" | "github" | "custom";
+  reason: string;
+  isChina: boolean;
+}
+
+/** 一键更新流式进度事件（与服务端 UpdateProgressEvent 对应）。 */
+export interface UpdateProgressEvent {
+  type: "step" | "log" | "progress" | "done" | "restart";
+  step?: string;
+  name?: string;
+  status?: "start" | "ok" | "fail" | "skip";
+  percent?: number;
+  message?: string;
+  result?: {
+    ok: boolean;
+    message: string;
+    previousCommit?: string | null;
+    newCommit?: string | null;
+    restartRequired: boolean;
+    guidance: string | null;
+  };
 }
 
 export interface UpdateStep {
@@ -544,6 +586,8 @@ export interface UpdateResult {
   newCommit: string | null;
   restartRequired: boolean;
   guidance: string | null;
+  mirror?: string | null;
+  restarting?: boolean;
 }
 
 export interface DashboardData {

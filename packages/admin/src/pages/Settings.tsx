@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { Download, Play, RefreshCw, Save, Server, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { useSetup } from "@/lib/setup";
-import type { AppSettings, ModelRecord, ProactivePlansResponse, UpdateInfo, UpdateResult } from "@/lib/types";
+import type { AppSettings, ModelRecord, ProactivePlansResponse, UpdateInfo, UpdateProgressEvent, UpdateResult } from "@/lib/types";
+import { UpdateOverlay, type UpdateProgressStep } from "@/components/UpdateOverlay";
 import {
   Badge,
   Button,
@@ -136,6 +137,15 @@ export function SettingsPage() {
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
   const [plans, setPlans] = useState<ProactivePlansResponse | null>(null);
+  // 一键更新的全屏进度：streaming=进行中，restarting=等待服务重启，backOnline=已恢复
+  const [updateRun, setUpdateRun] = useState<{
+    open: boolean;
+    steps: UpdateProgressStep[];
+    percent: number;
+    restarting: boolean;
+    backOnline: boolean;
+    finished: false | { ok: boolean; message: string };
+  }>({ open: false, steps: [], percent: 0, restarting: false, backOnline: false, finished: false });
 
   const refreshServerTime = async () => {
     const t = await api.systemTime();
@@ -208,19 +218,83 @@ export function SettingsPage() {
   };
 
   const applyUpdateNow = async () => {
-    if (!window.confirm("将从 GitHub 拉取最新代码并重新安装依赖、构建。期间服务可能短暂不可用，确认继续？")) return;
+    if (!window.confirm("将从选定镜像（国内 AtomGit / 境外 GitHub）拉取最新代码并重新安装依赖、构建，完成后服务自动重启。期间不可使用，确认继续？")) return;
     setApplyingUpdate(true);
     setUpdateResult(null);
+    setUpdateRun({ open: true, steps: [], percent: 0, restarting: false, backOnline: false, finished: false });
+
+    const pushStep = (event: UpdateProgressEvent) => {
+      if (event.type === "step" || event.type === "restart") {
+        setUpdateRun((prev) => ({
+          ...prev,
+          percent: event.percent ?? prev.percent,
+          steps: [
+            ...prev.steps,
+            {
+              step: event.step ?? "unknown",
+              name: event.name ?? event.step ?? "步骤",
+              status: event.status ?? "start",
+              message: event.message,
+              percent: event.percent,
+            },
+          ],
+          restarting: prev.restarting || event.step === "restart",
+        }));
+      } else if (event.type === "done") {
+        const result = event.result;
+        setUpdateRun((prev) => ({
+          ...prev,
+          percent: 100,
+          finished: result ? { ok: result.ok, message: result.message } : { ok: true, message: "更新完成" },
+          restarting: prev.restarting || !!result?.restartRequired,
+        }));
+        if (result) {
+          setUpdateResult({
+            ok: result.ok,
+            mode: "git",
+            steps: [],
+            message: result.message,
+            previousCommit: result.previousCommit ?? null,
+            newCommit: result.newCommit ?? null,
+            restartRequired: result.restartRequired,
+            guidance: result.guidance,
+          });
+        }
+      }
+    };
+
     try {
-      const res = await api.applyUpdate();
-      setUpdateResult(res);
-      push(res.message, res.ok ? "success" : "error");
-      await checkForUpdate();
-    } catch (err) {
-      push((err as Error).message, "error");
-    } finally {
-      setApplyingUpdate(false);
+      await api.updateStream(pushStep);
+    } catch {
+      // 服务重启会主动断开连接：只要之前已进入重启阶段就不算失败
+      setUpdateRun((prev) => ({
+        ...prev,
+        restarting: true,
+      }));
     }
+
+    // 轮询等待服务恢复：成功后引导刷新，失败则停在错误状态
+    const startedAt = Date.now();
+    const TIMEOUT_MS = 5 * 60 * 1000;
+    const poll = async (): Promise<void> => {
+      try {
+        await api.systemTime();
+        setUpdateRun((prev) => ({ ...prev, backOnline: true, restarting: true, percent: 100 }));
+        setApplyingUpdate(false);
+        return;
+      } catch {
+        if (Date.now() - startedAt > TIMEOUT_MS) {
+          setUpdateRun((prev) => ({
+            ...prev,
+            finished: prev.finished === false ? { ok: false, message: "等待服务恢复超时，请手动检查服务是否已启动。" } : prev.finished,
+          }));
+          setApplyingUpdate(false);
+          return;
+        }
+        setTimeout(() => void poll(), 2000);
+      }
+    };
+    setTimeout(() => void poll(), 2500);
   };
 
   const runProactive = async () => {
@@ -947,8 +1021,26 @@ export function SettingsPage() {
                 <Badge variant="secondary">
                   部署方式：{updateInfo.mode === "git" ? "Git" : updateInfo.mode === "docker" ? "Docker" : "未知"}
                 </Badge>
+                {updateInfo.region && (
+                  <Badge variant={updateInfo.region.isChina ? "warning" : "secondary"}>
+                    地域：{updateInfo.region.isChina ? "中国大陆" : "境外"}
+                    {updateInfo.region.country ? ` · ${updateInfo.region.country}` : ""}
+                  </Badge>
+                )}
+                {updateInfo.mirror && (
+                  <Badge variant={updateInfo.mirror.mirror === "atomgit" ? "success" : "secondary"}>
+                    更新源：{updateInfo.mirror.mirror === "atomgit" ? "AtomGit（国内）" : updateInfo.mirror.mirror === "github" ? "GitHub" : "自定义"}
+                  </Badge>
+                )}
                 <span className="text-muted">{updateInfo.message}</span>
               </div>
+              {updateInfo.region && (
+                <div className="mt-2 text-[12px] leading-relaxed text-muted">
+                  {updateInfo.region.message}
+                  {updateInfo.region.ip ? ` · IP ${updateInfo.region.ip}` : ""}
+                  {updateInfo.mirror ? ` · ${updateInfo.mirror.reason}` : ""}
+                </div>
+              )}
               <div className="mt-2 grid grid-cols-1 gap-1.5 font-mono text-[11px] text-muted sm:grid-cols-2">
                 <div className="truncate">仓库：{updateInfo.repoUrl || settings.updateRepoUrl || "-"}</div>
                 <div>分支：{updateInfo.branch}</div>
@@ -1013,16 +1105,35 @@ export function SettingsPage() {
             </p>
           ) : (
             <p className="text-[12px] leading-relaxed text-muted">
-              从本机 Git 仓库的 origin 拉取指定分支最新代码，随后自动安装依赖并构建。工作区有未提交改动时会中止，避免覆盖你的修改。更新后需重启服务。
+              从部署地域匹配的镜像（国内 AtomGit / 境外 GitHub）拉取指定分支最新代码，随后自动安装依赖并构建。工作区有未提交改动时会中止，避免覆盖你的修改。更新过程会全屏显示进度，完成后服务自动重启。
             </p>
           )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Field label="仓库地址" hint="GitHub 仓库；Docker 部署时用于查询远端版本">
-              <Input value={settings.updateRepoUrl} onChange={(e) => set({ updateRepoUrl: e.target.value })} />
+            <Field
+              label="更新镜像来源"
+              hint="自动：部署在中国大陆时从 AtomGit 更新，境外从 GitHub 更新（检测失败时按国内处理）"
+            >
+              <Select
+                value={settings.updateMirrorSource || "auto"}
+                onChange={(e) => set({ updateMirrorSource: e.target.value })}
+              >
+                <option value="auto">自动（按部署地域）</option>
+                <option value="atomgit">强制国内 AtomGit</option>
+                <option value="github">强制 GitHub</option>
+                <option value="custom">自定义地址（见下方仓库地址）</option>
+              </Select>
             </Field>
             <Field label="跟踪分支" hint="默认 main">
               <Input value={settings.updateBranch} onChange={(e) => set({ updateBranch: e.target.value })} />
             </Field>
+            <div className="md:col-span-2">
+              <Field
+                label="仓库地址"
+                hint="镜像来源为「自动 / 强制」时可为空；选「自定义地址」时填这里，Docker 部署也用它查询远端版本"
+              >
+                <Input value={settings.updateRepoUrl} onChange={(e) => set({ updateRepoUrl: e.target.value })} />
+              </Field>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -1040,6 +1151,18 @@ export function SettingsPage() {
           有未保存的更改
         </div>
       )}
+
+      {/* 一键更新：全屏进度，完成后引导刷新；未完成前不可退出 */}
+      <UpdateOverlay
+        open={updateRun.open}
+        steps={updateRun.steps}
+        percent={updateRun.percent}
+        restarting={updateRun.restarting}
+        backOnline={updateRun.backOnline}
+        finished={updateRun.finished}
+        onReload={() => window.location.reload()}
+        onClose={() => setUpdateRun((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

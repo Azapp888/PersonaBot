@@ -415,6 +415,11 @@ export interface AppSettings {
   updateRepoUrl: string;
   /** 一键更新：跟踪的分支，默认 main。 */
   updateBranch: string;
+  /**
+   * 更新镜像来源：auto=按部署地域自动选择（国内 AtomGit / 境外 GitHub），
+   * atomgit / github=强制指定，custom=使用 updateRepoUrl 自定义地址。
+   */
+  updateMirrorSource: string;
   /** 主模型不支持读图时，用于把图片转述为文本的视觉副模型（models 表 id）。留空则自动选择首个支持读图的模型。 */
   visionFallbackModelId: string;
   /**

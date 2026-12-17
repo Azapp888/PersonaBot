@@ -181,9 +181,11 @@ export const config = {
     proactivePlanMinGapMinutes: num("PROACTIVE_PLAN_MIN_GAP_MINUTES", 30),
     proactivePlanMaxGapHours: num("PROACTIVE_PLAN_MAX_GAP_HOURS", 48),
     proactivePlanMaxQuota: num("PROACTIVE_PLAN_MAX_QUOTA", 6),
-    // 一键更新：展示用仓库地址与跟踪分支（实际更新以本地 git remote.origin 为准）
+    // 一键更新：展示用仓库地址与跟踪分支（实际更新以地域选择的镜像为准）
     updateRepoUrl: str("UPDATE_REPO_URL", "https://github.com/Azapp888/PersonaBot"),
     updateBranch: str("UPDATE_BRANCH", "main"),
+    // 更新镜像来源：auto（国内 AtomGit / 境外 GitHub）| atomgit | github | custom
+    updateMirrorSource: str("UPDATE_MIRROR_SOURCE", "auto"),
     // 会话超时时间（分钟）：longTermPoints 超时后迁移到核心记忆
     sessionTimeoutMinutes: num("SESSION_TIMEOUT_MINUTES", 30),
     // 主模型不支持读图时，用该视觉副模型把图片转述为文本（models 表 id）；留空自动选择

@@ -69,6 +69,7 @@ function defaultSettings(): AppSettings {
     proactivePlanMaxQuota: config.defaults.proactivePlanMaxQuota,
     updateRepoUrl: config.defaults.updateRepoUrl,
     updateBranch: config.defaults.updateBranch,
+    updateMirrorSource: config.defaults.updateMirrorSource,
     visionFallbackModelId: config.defaults.visionFallbackModelId,
     globalModelId: config.defaults.globalModelId,
     tokenDailyBudget: config.defaults.tokenDailyBudget,

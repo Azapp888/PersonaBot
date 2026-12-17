@@ -21,6 +21,9 @@ import type {
   ProactiveRunResult,
   ProactivePlansResponse,
   ProviderGroup,
+  RegionInfo,
+  ResolvedMirror,
+  UpdateProgressEvent,
   ScheduleSegment,
   SearchPreset,
   SearchProviderRecord,
@@ -624,6 +627,59 @@ export const api = {
   reloadBots: () => request<{ ok: boolean }>("POST", "/api/system/bots/reload"),
   // git fetch 服务端预算 ~60s，20s 客户端超时会必先断
   checkUpdate: () => requestLong<UpdateInfo>("GET", "/api/system/update/check"),
-  // 服务端会串行跑 pnpm install(300s) + build(300s) = 最坏 600s，故用 660s 的长任务上界。
+  // 服务端会串行跑 pnpm install(300s) + build(600s)，故用 660s 的长任务上界。
   applyUpdate: () => requestLong<UpdateResult>("POST", "/api/system/update/apply"),
+  // 地域与镜像：决定这次从 AtomGit 还是 GitHub 更新
+  updateRegion: (force = false) =>
+    request<{ region: RegionInfo; mirror: ResolvedMirror }>("GET", `/api/system/update/region${force ? "?force=1" : ""}`),
+  /**
+   * 一键更新（流式进度）：服务端用 SSE 推送每一步进度，构建成功后自动重启。
+   * 这里与 simulateStream 一样手工解析 SSE，事件结构见 UpdateProgressEvent。
+   */
+  updateStream: async (
+    onEvent: (event: UpdateProgressEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    let res: Response;
+    try {
+      res = await fetch("/api/system/update/stream", { method: "GET", credentials: "include", signal });
+    } catch (err) {
+      throw toApiError(err, 0, signal);
+    }
+    if (res.status === 401) {
+      notifyUnauthorized();
+      throw new ApiError(401, "未登录或会话已过期");
+    }
+    if (!res.ok || !res.body) throw new ApiError(res.status, `更新请求失败 (${res.status})`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        // 更新成功时服务端重启会断开连接：这不是错误，交给调用方的重连逻辑判断
+        throw toStreamError(err, signal);
+      }
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      let index = buffer.indexOf("\n\n");
+      while (index >= 0) {
+        const block = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        for (const line of block.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+          try {
+            onEvent(JSON.parse(payload) as UpdateProgressEvent);
+          } catch {
+            // 忽略心跳/空块
+          }
+        }
+        index = buffer.indexOf("\n\n");
+      }
+    }
+  },
 };
