@@ -68,6 +68,7 @@ export function MemoriesPage() {
   const [tlLoading, setTlLoading] = useState(false);
   const [importanceDraft, setImportanceDraft] = useState<Record<string, number>>({});
   const [templating, setTemplating] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
 
   useEffect(() => {
     if (userId) setImportUserId(userId);
@@ -192,6 +193,26 @@ export function MemoriesPage() {
       push((err as Error).message, "error");
     } finally {
       setTemplating(false);
+    }
+  };
+
+  const applyProfileTemplate = async (write: boolean) => {
+    if (!personaId || !userId) return push("请先选择角色和用户", "error");
+    setProfileBusy(true);
+    try {
+      const res = await api.applyProfileTemplate(personaId, userId, !write);
+      setFileContent({ name: res.name, content: res.content, userEdited: true, appendEnabled: true });
+      setFileDraft(res.content);
+      if (write) {
+        push(res.wrote ? "画像已按模板更新并写入" : res.reason ?? "已生成，但未写入", res.wrote ? "success" : "info");
+        setFiles(await api.memoryFiles(personaId, userId));
+      } else {
+        push("已生成画像预览，请在右侧「记忆文件」确认后保存", "success");
+      }
+    } catch (err) {
+      push((err as Error).message, "error");
+    } finally {
+      setProfileBusy(false);
     }
   };
 
@@ -347,7 +368,8 @@ export function MemoriesPage() {
           </p>
           <div className="border-t border-rule pt-3">
             <p className="mb-2 text-[12px] leading-relaxed text-muted">
-              「按模板整理」会让 AI 把现有记忆文件与原子事实归位到固定记忆模板（基本资料 / 关系 / 约定 / 偏好 / 时间线 / 待办 / 注意事项），
+              「按模板整理」会让 AI 把现有记忆文件与原子事实归位到固定的「记忆与用户画像」模板
+              （基本资料 / 关系 / 性格 / 偏好 / 约定 / 时间线 / 当前状态 / 待办 / 最近话题 / 注意事项），
               只整理已有信息，不新增栏目。建议先预览，确认无误后再写入。
             </p>
             <div className="flex flex-wrap gap-2">
@@ -356,6 +378,20 @@ export function MemoriesPage() {
               </Button>
               <Button size="sm" disabled={templating} onClick={() => applyTemplate(true)}>
                 <Save className="h-3.5 w-3.5" /> 按模板整理并写入
+              </Button>
+            </div>
+          </div>
+          <div className="border-t border-rule pt-3">
+            <p className="mb-2 text-[12px] leading-relaxed text-muted">
+              用户画像（USER.md）是<strong className="font-medium text-ink">实时更新</strong>的：每轮聊完天 AI
+              会按模板自动重写，你手动改过的行会被保留。也可以在这里立即刷新：
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" disabled={profileBusy} onClick={() => applyProfileTemplate(false)}>
+                <FileText className="h-3.5 w-3.5" /> {profileBusy ? "AI 生成中…" : "刷新画像（预览）"}
+              </Button>
+              <Button size="sm" disabled={profileBusy} onClick={() => applyProfileTemplate(true)}>
+                <Save className="h-3.5 w-3.5" /> 刷新画像并写入
               </Button>
             </div>
           </div>

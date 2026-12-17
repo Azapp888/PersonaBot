@@ -232,6 +232,37 @@ export interface UserProfile {
   dailyCount: number;
   /** dailyCount 对应的日期（YYYY-MM-DD），跨天自动归零。 */
   dailyCountDate: string | null;
+  /** 由模型规划的下一次主动消息时间戳（毫秒）；null 表示尚未规划。 */
+  nextProactiveAt: number | null;
+  /** 当前活跃周期内模型决定的主动消息条数上限。 */
+  proactiveQuota: number;
+  /** 当前活跃周期内已发出的主动消息条数。 */
+  proactiveSent: number;
+  /** 最近一次主动规划的结果（热度分 / 理由 / 每次回复的行段上限），便于后台排查。 */
+  proactivePlan: ProactivePlan | null;
+  /** 时区切换标记：记录上次问候/计数使用的时区，切换后当日计数按新时区重算。 */
+  lastDailyTz: string | null;
+}
+
+/**
+ * 模型对「下一次主动消息」的规划结果。
+ * 由 OpenAI 接口的全局模型根据近期聊天热度给出，落库后由调度器按时间触发。
+ */
+export interface ProactivePlan {
+  /** 下一次主动消息的时间戳（毫秒）。 */
+  nextAt: number;
+  /** 模型判断的近期聊天热度 0-10：越高越主动。 */
+  heat: number;
+  /** 本次活跃周期允许主动发送的条数（含第一条）。 */
+  quota: number;
+  /** 每次回复最多几段话（1-4）。 */
+  maxParagraphs: number;
+  /** 每次回复最多几行话（1-12）。 */
+  maxLines: number;
+  /** 模型的简短理由，仅用于日志/后台展示。 */
+  reason: string;
+  /** 规划生成时间。 */
+  plannedAt: number;
 }
 
 /**
@@ -367,12 +398,30 @@ export interface AppSettings {
   scheduleEnabled: boolean;
   /** 每日生成日程的小时（0-23），默认 0（即 0 点前后）。 */
   scheduleGenerateHour: number;
+  /**
+   * 主动消息智能规划：每天聊完天后由全局模型根据近期热度决定
+   * 「下一次主动发消息的时间 / 条数 / 每条回几行几段」。
+   */
+  proactiveSmartPlanEnabled: boolean;
+  /** 主动规划使用的近期聊天窗口（小时），默认 72。 */
+  proactivePlanWindowHours: number;
+  /** 两次主动消息之间的最短间隔（分钟），防止模型规划得过密。 */
+  proactivePlanMinGapMinutes: number;
+  /** 两次主动消息之间的最长间隔（小时），模型给出的时间会被夹在该范围内。 */
+  proactivePlanMaxGapHours: number;
+  /** 模型单次可决定的主动消息条数上限（1-10）。 */
+  proactivePlanMaxQuota: number;
   /** 一键更新：用于展示的仓库地址（实际以本地 git remote 为准）。 */
   updateRepoUrl: string;
   /** 一键更新：跟踪的分支，默认 main。 */
   updateBranch: string;
   /** 主模型不支持读图时，用于把图片转述为文本的视觉副模型（models 表 id）。留空则自动选择首个支持读图的模型。 */
   visionFallbackModelId: string;
+  /**
+   * 全局模型（models 表 id）：记忆总结、上下文压缩、日程生成、用户画像、主动消息规划等
+   * 所有后台任务统一使用它。留空则回退到第一个启用的模型。
+   */
+  globalModelId: string;
   /** 每日 token 预算：0 表示不限制；超限后按 tokenBudgetAction 处理。 */
   tokenDailyBudget: number;
   /** 超预算策略：block=本地拒答，degrade=切换到 tokenBudgetFallbackModelId 指定的模型。 */

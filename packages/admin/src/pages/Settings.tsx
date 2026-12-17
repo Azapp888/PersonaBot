@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Download, Play, RefreshCw, Save, Server, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { useSetup } from "@/lib/setup";
-import type { AppSettings, ModelRecord, UpdateInfo, UpdateResult } from "@/lib/types";
+import type { AppSettings, ModelRecord, ProactivePlansResponse, UpdateInfo, UpdateResult } from "@/lib/types";
 import {
   Badge,
   Button,
@@ -135,6 +135,7 @@ export function SettingsPage() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateResult | null>(null);
+  const [plans, setPlans] = useState<ProactivePlansResponse | null>(null);
 
   const refreshServerTime = async () => {
     const t = await api.systemTime();
@@ -270,6 +271,37 @@ export function SettingsPage() {
           <Field label="Bot 服务说明">
             <Input value={settings.botServiceNote} onChange={(e) => set({ botServiceNote: e.target.value })} />
           </Field>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>全局模型</CardTitle>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="md:col-span-2">
+            <Field
+              label="全局模型"
+              hint="记忆总结、上下文压缩、每日日程、用户画像、主动消息规划等所有后台任务统一使用这个模型。留空则自动使用第一个已启用的模型。"
+            >
+              <Select value={settings.globalModelId} onChange={(e) => set({ globalModelId: e.target.value })}>
+                <option value="">自动（第一个已启用的模型）</option>
+                {models
+                  .filter((m) => m.enabled)
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}（{m.modelId}）
+                    </option>
+                  ))}
+              </Select>
+            </Field>
+            {settings.globalModelId && !models.some((m) => m.id === settings.globalModelId && m.enabled) && (
+              <p className="mt-1.5 text-[12px] text-alert">该模型已被删除或停用，后台任务会回退到第一个已启用的模型。</p>
+            )}
+          </div>
+          <div className="md:col-span-2 border border-rule bg-ink/[0.02] p-3.5 text-[12px] leading-relaxed text-muted">
+            记忆总结与上下文压缩都走这个模型；聊天回复仍然按 Bot 分配的模型执行（在「Bot 管理」里配置），两者互不影响。
+          </div>
         </CardContent>
       </Card>
 
@@ -418,6 +450,129 @@ export function SettingsPage() {
               onChange={(e) => set({ scheduleGenerateHour: Number(e.target.value) })}
             />
           </Field>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>主动消息智能规划</CardTitle>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="md:col-span-2">
+            <ToggleRow
+              label="让模型决定下次主动找你的时间"
+              hint="每天聊完天后，由全局模型根据近期聊天热度给出：下次主动发消息的时间、这一轮最多发几条、每条回几行几段。用户一回复就作废重排。"
+              checked={settings.proactiveSmartPlanEnabled}
+              onChange={(v) => set({ proactiveSmartPlanEnabled: v })}
+            />
+          </div>
+          <Field label="参考聊天窗口（小时）" hint="模型据此判断热度，默认 72 小时">
+            <Input
+              type="number"
+              min={1}
+              value={settings.proactivePlanWindowHours}
+              onChange={(e) => set({ proactivePlanWindowHours: Number(e.target.value) })}
+            />
+          </Field>
+          <Field label="最短间隔（分钟）" hint="模型给出的时间不会比这更近，默认 30">
+            <Input
+              type="number"
+              min={1}
+              value={settings.proactivePlanMinGapMinutes}
+              onChange={(e) => set({ proactivePlanMinGapMinutes: Number(e.target.value) })}
+            />
+          </Field>
+          <Field label="最长间隔（小时）" hint="模型给出的时间不会比这更远，默认 48">
+            <Input
+              type="number"
+              min={1}
+              value={settings.proactivePlanMaxGapHours}
+              onChange={(e) => set({ proactivePlanMaxGapHours: Number(e.target.value) })}
+            />
+          </Field>
+          <Field label="单轮最多条数" hint="模型一次最多能安排几条主动消息，1-10，默认 6">
+            <Input
+              type="number"
+              min={1}
+              max={10}
+              value={settings.proactivePlanMaxQuota}
+              onChange={(e) => set({ proactivePlanMaxQuota: Number(e.target.value) })}
+            />
+          </Field>
+          <div className="md:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() =>
+                api
+                  .replanProactive({ force: true })
+                  .then((r) => push(`已重新规划：${r.planned ?? 0} 个用户`, "success"))
+                  .catch((err) => push((err as Error).message, "error"))
+              }
+            >
+              <Sparkles className="h-3.5 w-3.5" /> 立即重新规划
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() =>
+                api
+                  .resetProactivePlans()
+                  .then((r) => push(`已清空 ${r.removed} 条待发主动消息`))
+                  .catch((err) => push((err as Error).message, "error"))
+              }
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> 清空待发规划
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() =>
+                api
+                  .proactivePlans()
+                  .then((r) => {
+                    setPlans(r);
+                    push(`待发 ${r.pending.length} 条，已规划用户 ${r.profiles.length} 个`);
+                  })
+                  .catch((err) => push((err as Error).message, "error"))
+              }
+            >
+              <Play className="h-3.5 w-3.5" /> 查看当前规划
+            </Button>
+          </div>
+          {plans && (
+            <div className="md:col-span-2 space-y-2">
+              {plans.pending.length === 0 ? (
+                <p className="text-[12px] text-muted">目前没有待发的主动消息。</p>
+              ) : (
+                <div className="border border-rule">
+                  <div className="border-b border-rule bg-ink/[0.02] px-3 py-2 font-mono text-[11px] uppercase tracking-[0.08em] text-muted">
+                    待发 {plans.pending.length} 条
+                  </div>
+                  <div className="divide-y divide-rule">
+                    {plans.pending.map((p) => (
+                      <div key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[12px]">
+                        <span className="font-mono text-ink">{formatClock(p.dueAt, settings.timezone)}</span>
+                        <span className="text-ink">
+                          {p.personaName ?? p.personaId} → {p.nickname || p.userId}
+                        </span>
+                        <Badge variant="secondary">
+                          第 {p.quotaIndex}/{p.quotaTotal} 条
+                        </Badge>
+                        <Badge variant="secondary">
+                          ≤{p.maxParagraphs} 段 / ≤{p.maxLines} 行
+                        </Badge>
+                        <Badge variant={p.heat >= 7 ? "success" : p.heat <= 3 ? "destructive" : "warning"}>
+                          热度 {p.heat}
+                        </Badge>
+                        {p.reason && <span className="min-w-0 flex-1 truncate text-muted" title={p.reason}>{p.reason}</span>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

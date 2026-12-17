@@ -4,6 +4,7 @@ import { config } from "../config";
 import { memoryRepo } from "../db/repos/memories";
 import { profileRepo } from "../db/repos/profiles";
 import { memoryFileRepo } from "../db/repos/memoryFiles";
+import { userIdentityRepo } from "../db/repos/user-identities";
 import { settingsService } from "../settings/service";
 import type { Memory, MemoryKind, Persona } from "../types";
 import { addDays, formatDate } from "../utils/id";
@@ -75,6 +76,7 @@ interface FileBundle {
 function generateFileContents(persona: Persona, userId: string): FileBundle {
   const memories = memoryRepo.listByUser(persona.id, userId);
   const profile = profileRepo.find(persona.id, userId);
+  const identity = userIdentityRepo.find(persona.id, userId);
   const settings = settingsService.get();
   const byType = (t: string) => memories.filter((m) => m.type === t);
   const core = memoryRepo.listCore(persona.id, userId, settings.memoryCoreImportance, settings.memoryCoreMaxFacts);
@@ -88,36 +90,54 @@ function generateFileContents(persona: Persona, userId: string): FileBundle {
       : ["（暂无）"]),
     "",
     "## 长期记忆（月）",
-    ...byType("monthly").map((m) => `- (${m.sourceDate}) ${m.content}`),
+    ...(byType("monthly").length ? byType("monthly").map((m) => `- (${m.sourceDate}) ${m.content}`) : ["（暂无）"]),
     "",
     "## 中期记忆（两周精简 / 三日）",
-    ...byType("biweekly").map((m) => `- (${m.sourceDate}) ${m.content}`),
-    ...byType("three_day").map((m) => `- (${m.sourceDate}) ${m.content}`),
+    ...(byType("biweekly").length || byType("three_day").length
+      ? [
+          ...byType("biweekly").map((m) => `- (${m.sourceDate}) ${m.content}`),
+          ...byType("three_day").map((m) => `- (${m.sourceDate}) ${m.content}`),
+        ]
+      : ["（暂无）"]),
     "",
     "## 近期记忆（日）",
-    ...byType("daily").map((m) => `### ${m.sourceDate}\n${m.content}`),
+    ...(byType("daily").length ? byType("daily").map((m) => `### ${m.sourceDate}\n${m.content}`) : ["（暂无）"]),
     "",
     "## 导入的历史记忆",
-    ...byType("imported").map((m) => `### ${m.sourceDate}\n${m.content}`),
+    ...(byType("imported").length ? byType("imported").map((m) => `### ${m.sourceDate}\n${m.content}`) : ["（暂无）"]),
     "",
   ].join("\n");
 
   const userMd = [
-    `# USER.md · 用户画像`,
+    `# USER.md · 用户画像（按模板生成）`,
     "",
     `- 用户 ID: ${userId}`,
     `- 最后互动: ${profile?.lastInteractionAt ? formatDate(profile.lastInteractionAt) : "—"}`,
     `- 最后主动消息: ${profile?.lastProactiveAt ? formatDate(profile.lastProactiveAt) : "—"}`,
     "",
-    "## 习惯画像",
-    profile?.habits?.summary ?? "（暂无）",
+    "## 一、用户基本资料",
+    `- 称呼: ${identity?.nickname || "（未知）"}`,
+    identity?.realName ? `- 真名: ${identity.realName}` : "",
+    `- 关系: ${identity?.relationship || "（未设定）"}`,
     "",
-    `- 活跃时段: ${(profile?.habits?.activeHours ?? []).join("、") || "—"}`,
+    "## 二、关系定位",
+    `- 称呼方式: ${identity?.addressPreference || "（未设定）"}`,
+    `- 边界与禁忌: ${identity?.boundaries || "（未设定）"}`,
+    "",
+    "## 三、性格与沟通风格",
     `- 常用表达: ${(profile?.habits?.expressions ?? []).join("、") || "—"}`,
-    `- 兴趣爱好: ${(profile?.habits?.interests ?? []).join("、") || "—"}`,
     `- 情绪触发点: ${(profile?.habits?.emotionTriggers ?? []).join("、") || "—"}`,
     "",
-  ].join("\n");
+    "## 四、偏好与习惯",
+    `- 兴趣爱好: ${(profile?.habits?.interests ?? []).join("、") || "—"}`,
+    `- 活跃时段: ${(profile?.habits?.activeHours ?? []).join("、") || "—"}`,
+    "",
+    "## 七、当前状态（实时更新）",
+    profile?.habits?.summary ?? "（暂无）",
+    "",
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
 
   const stateMd = [
     `# persona-state.md · ${persona.name}`,
@@ -464,7 +484,8 @@ export function appendDailyMemoryToFiles(
   const section = [`### ${sourceDate}`, dailyContent.trim()].join("\n");
   const result: Record<string, number> = {};
   for (const name of MEMORY_FILE_NAMES) {
-    // 每日记忆默认只进 MEMORY.md；USER.md / persona-state.md 由各自开关控制
+    // 每日记忆默认只进 MEMORY.md；USER.md 由画像模板（profile-template.ts）负责，
+    // persona-state.md 由各自开关控制。
     if (name !== "MEMORY.md") continue;
     if (!canAppendMemoryFile(persona, userId, name, true)) continue;
     try {

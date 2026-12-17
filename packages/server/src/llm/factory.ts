@@ -105,10 +105,22 @@ export function createProviderFromModel(model: ModelRecord): LLMProvider {
 }
 
 /**
- * 默认模型解析：优先第一个启用的非 mock 模型，其次任意启用模型，最后回退 Mock。
+ * 默认模型解析：优先「设置里的全局模型」，其次第一个启用的非 mock 模型，
+ * 再次任意启用模型，最后回退 Mock。
+ *
+ * 全局模型用于所有不绑定 Bot 的后台任务（记忆总结 / 上下文压缩 / 日程 / 画像 / 主动规划），
+ * 让用户在一个地方就能决定「这些活儿用哪个模型干」。
  * 模型只在「模型管理」中维护、在「Bot 管理」中分配，角色不再持有模型配置。
  */
 export function resolveDefaultProvider(): { provider: LLMProvider; model: ModelRecord | null } {
+  const globalId = settingsService.get().globalModelId?.trim();
+  if (globalId) {
+    const picked = modelRepo.find(globalId);
+    if (picked && picked.enabled) {
+      return { provider: createProviderFromModel(picked), model: picked };
+    }
+    logger.warn({ modelId: globalId }, "global model unavailable or disabled, falling back to first enabled model");
+  }
   const models = modelRepo.listEnabled();
   const preferred = models.find((m) => m.provider !== "mock") ?? models[0];
   if (preferred) {

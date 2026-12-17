@@ -1,6 +1,7 @@
 import { resolveProviderForPersona } from "../llm/factory";
 import { memoryRepo } from "../db/repos/memories";
 import { MEMORY_FILE_NAMES, memoryDirPath, readMemoryFile, writeMemoryFile } from "./service";
+import { PROFILE_SECTIONS, PROFILE_TEMPLATE, missingProfileSections } from "./profile-template";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { settingsService } from "../settings/service";
@@ -12,49 +13,22 @@ import type { ChatMessage, Persona } from "../types";
 /**
  * 固定记忆模板。
  *
- * 这是「记忆档案」的稳定骨架：所有角色共用同一套栏目，便于人工阅读与长期维护。
+ * 与「记忆与用户画像模板」共用同一份骨架（memory/profile-template.ts），
+ * 保证所有 AI 生成（画像、档案、模板整理）口径一致。
  * 用户在记忆页点击「按模板整理」时，AI 只负责把已有记忆归位到这些栏目，不新增栏目。
  */
-export const MEMORY_TEMPLATE = `# 记忆档案
-
-## 一、基本资料
-- 称呼：
-- 身份 / 职业：
-- 所在城市：
-- 其他关键信息：
-
-## 二、关系定位
-- 关系类型：
-- 称呼方式：
-- 相处模式：
-
-## 三、重要约定与承诺
-- 
-
-## 四、偏好与习惯
-- 喜欢：
-- 讨厌 / 忌讳：
-- 作息与日常习惯：
-
-## 五、重要事件时间线
-- YYYY-MM-DD：
-
-## 六、待办与未完成事项
-- 
-
-## 七、沟通注意事项
-- 
-`;
+export const MEMORY_TEMPLATE = PROFILE_TEMPLATE;
 
 const TEMPLATE_SYSTEM = `你是一个记忆档案整理助手。请把下面的现有记忆整理成一份结构化「记忆档案」。
 
 硬性要求：
-1. 严格使用给定模板的七个栏目，栏目名称与顺序不得改变，不得新增或删除栏目；
+1. 严格使用给定模板的十个栏目，栏目名称与顺序不得改变，不得新增或删除栏目；
 2. 只整理已有信息：可以合并同类项、去重、按时间排序，但绝不能编造不存在的事实；
 3. 每条信息尽量简短（一行一条），保留人名、地点、日期、约定、称呼、忌讳等关键细节；
 4. 模板中的空栏目保留标题，内容写「（暂无）」；
 5. 时间线按时间先后排列，日期未知的写在最后并标注「日期未知」；
-6. 输出纯 Markdown 正文，不要代码块围栏，不要任何解释性文字。`;
+6. 「当前状态（实时更新）」只写最近的状态，过期信息丢弃；
+7. 输出纯 Markdown 正文，不要代码块围栏，不要任何解释性文字。`;
 
 export interface TemplateApplyResult {
   /** 写入（或预览）的目标记忆文件名。 */
@@ -141,7 +115,7 @@ export async function reorganizeMemoryWithTemplate(
     return { name: target, content, preview: true, sources };
   }
 
-  // A-13：写入前必须校验模型确实按 7 栏目模板输出。
+  // A-13：写入前必须校验模型确实按模板栏目输出。
   // 旧实现只判空，于是模型回显一句 151 字的文本就能把整份 1790 字的 MEMORY.md 覆盖掉，
   // 并把 userEdited 置 true 导致自动生成永久停止——全程 200、无任何告警。
   const missing = missingTemplateSections(content);
@@ -161,8 +135,21 @@ export async function reorganizeMemoryWithTemplate(
   return { name: target, content, preview: false, sources };
 }
 
-/** 模板要求的栏目标题（按顺序）。 */
-const TEMPLATE_SECTIONS = [
+/** 模板要求的栏目标题（与记忆 / 画像模板同源）。 */
+export const TEMPLATE_SECTIONS = PROFILE_SECTIONS as readonly string[];
+
+/** 返回模型输出里缺失的栏目标题（空数组 = 结构合法）。 */
+export function missingTemplateSections(content: string): string[] {
+  const missing = missingProfileSections(content);
+  if (!missing.length) return missing;
+  // 兼容旧档案：只有当输出是一份**完整**的旧版 7 栏目档案时才接受，
+  // 残缺的旧格式仍按新模板报告缺失（否则半份档案也能通过校验并覆盖现有文件）。
+  const legacyComplete = LEGACY_SECTIONS.every((heading) => content.includes(heading));
+  return legacyComplete ? [] : missing;
+}
+
+/** 旧版「记忆档案」的 7 个栏目（仅用于兼容历史文件）。 */
+const LEGACY_SECTIONS = [
   "## 一、基本资料",
   "## 二、关系定位",
   "## 三、重要约定与承诺",
@@ -171,11 +158,6 @@ const TEMPLATE_SECTIONS = [
   "## 六、待办与未完成事项",
   "## 七、沟通注意事项",
 ];
-
-/** 返回模型输出里缺失的栏目标题（空数组 = 结构合法）。 */
-export function missingTemplateSections(content: string): string[] {
-  return TEMPLATE_SECTIONS.filter((heading) => !content.includes(heading));
-}
 
 /**
  * 覆盖前把旧内容备份到同目录 `<name>.bak`（A-13）。

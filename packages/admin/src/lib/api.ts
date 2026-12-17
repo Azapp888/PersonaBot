@@ -19,6 +19,7 @@ import type {
   PersonaSchedule,
   PlatformMeta,
   ProactiveRunResult,
+  ProactivePlansResponse,
   ProviderGroup,
   ScheduleSegment,
   SearchPreset,
@@ -559,11 +560,20 @@ export const api = {
       "/api/memories/import",
       { personaId, userId, filename, content },
     ),
-  memoryTemplate: () => request<{ name: string; template: string }>("GET", "/api/memories/template"),
+  memoryTemplate: () => request<{ name: string; template: string; sections?: string[] }>("GET", "/api/memories/template"),
   applyMemoryTemplate: (personaId: string, userId: string, preview = true) =>
     requestLong<{ ok: boolean; name: string; content: string; preview: boolean; sources: string[] }>(
       "POST",
       "/api/memories/template/apply",
+      { personaId, userId, preview },
+    ),
+  // 记忆 + 用户画像模板：AI 主写、用户改动保留，实时更新
+  profileTemplate: () =>
+    request<{ name: string; template: string; sections: string[] }>("GET", "/api/memories/profile-template"),
+  applyProfileTemplate: (personaId: string, userId: string, preview = true) =>
+    requestLong<{ ok: boolean; name: string; content: string; preview: boolean; wrote: boolean; reason?: string }>(
+      "POST",
+      "/api/memories/profile-template/apply",
       { personaId, userId, preview },
     ),
 
@@ -600,6 +610,16 @@ export const api = {
   // 两者都会逐用户触发 provider.chat（单轮可达 120s），属检查表里的长任务
   runProactive: () => requestLong<ProactiveRunResult>("POST", "/api/system/proactive/run"),
   runDaily: () => requestLong<ProactiveRunResult>("POST", "/api/system/daily/run"),
+  // 主动消息规划：读取当前排期 / 手动重排 / 清空
+  proactivePlans: () => request<ProactivePlansResponse>("GET", "/api/system/proactive/plans"),
+  replanProactive: (data: { personaId?: string; userId?: string; force?: boolean } = {}) =>
+    requestLong<{ ok: boolean; planned?: number; skipped?: number; details?: unknown[]; reason?: string }>(
+      "POST",
+      "/api/system/proactive/plan",
+      data,
+    ),
+  resetProactivePlans: (data: { personaId?: string; userId?: string } = {}) =>
+    request<{ ok: boolean; removed: number }>("POST", "/api/system/proactive/reset", data),
   refreshTokens: () => request<{ ok: boolean }>("POST", "/api/system/tokens/refresh"),
   reloadBots: () => request<{ ok: boolean }>("POST", "/api/system/bots/reload"),
   // git fetch 服务端预算 ~60s，20s 客户端超时会必先断

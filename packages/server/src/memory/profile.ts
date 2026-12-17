@@ -7,15 +7,22 @@ import { timeContextLine } from "../utils/clock";
 import { logger } from "../logger";
 import { addDays, formatDate } from "../utils/id";
 import { extractJson } from "../utils/json";
+import { PROFILE_SECTIONS } from "./profile-template";
 
-const EXTRACT_SYSTEM = `你是一个用户画像分析助手。请根据聊天记录提取用户的习惯与特征。
+/**
+ * 画像提取也遵循同一份模板：模型只能往这十个栏目里填，字段与 USER.md 一一对应，
+ * 保证「结构化画像」与「记忆档案文件」永远是同一套口径。
+ */
+const EXTRACT_SYSTEM = `你是一个用户画像分析助手。请根据聊天记录提取用户的习惯与特征，并严格对齐下面的画像模板栏目：
+${PROFILE_SECTIONS.map((s) => `- ${s.replace(/^##\s*/, "")}`).join("\n")}
+
 只输出 JSON，不要任何解释，格式如下：
 {
   "activeHours": ["活跃时段，如 20:00-23:00"],
   "expressions": ["常用表达/口头禅"],
   "interests": ["兴趣爱好"],
   "emotionTriggers": ["情绪触发点"],
-  "summary": "一段 100 字以内的用户画像总结"
+  "summary": "一段 100 字以内的用户画像总结（对应模板的「用户基本资料 + 性格与沟通风格」）"
 }`;
 
 function heuristicHabits(personaId: string, userId: string, since: number): UserHabits {

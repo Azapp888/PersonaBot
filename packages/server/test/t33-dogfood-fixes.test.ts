@@ -169,16 +169,16 @@ test("validateBotName / validatePlatformField / validateProactiveMax：边界都
 
 // ---------- A-04 / A-13：模板整理 ----------
 
-test("missingTemplateSections：7 栏目缺一不可；完整输出才算合规", async () => {
-  const { missingTemplateSections, MEMORY_TEMPLATE } = await import("../src/memory/template");
+test("missingTemplateSections：栏目缺一不可；完整输出才算合规", async () => {
+  const { missingTemplateSections, MEMORY_TEMPLATE, TEMPLATE_SECTIONS } = await import("../src/memory/template");
 
   assert.deepEqual(missingTemplateSections(MEMORY_TEMPLATE), [], "模板自身必然完整");
   // 模型只回显一句话（实测发生过：1790 字档案被 151 字覆盖）
   const echo = missingTemplateSections("好的，我已经整理好了。");
-  assert.equal(echo.length, 7, "一句话输出应报告 7 个栏目全缺");
+  assert.equal(echo.length, TEMPLATE_SECTIONS.length, "一句话输出应报告全部栏目缺失");
   // 缺一个栏目
-  const partial = MEMORY_TEMPLATE.replace("## 六、待办与未完成事项", "## 其他");
-  assert.deepEqual(missingTemplateSections(partial), ["## 六、待办与未完成事项"]);
+  const partial = MEMORY_TEMPLATE.replace("## 六、重要事件时间线", "## 其他");
+  assert.deepEqual(missingTemplateSections(partial), ["## 六、重要事件时间线"]);
 });
 
 // ---------- A-12：导入 fallback 不再截断 ----------

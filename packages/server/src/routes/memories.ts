@@ -12,6 +12,7 @@ import { listMemoryFiles, readMemoryFile, resetMemoryFile, setMemoryFileAppendEn
 import { memoryFileRepo } from "../db/repos/memoryFiles";
 import { analyzeImportedText, persistImported } from "../memory/importer";
 import { MEMORY_TEMPLATE, reorganizeMemoryWithTemplate } from "../memory/template";
+import { PROFILE_FILE, PROFILE_SECTIONS, PROFILE_TEMPLATE, refreshProfileTemplate } from "../memory/profile-template";
 import type { MemoryKind, MemoryType } from "../types";
 import { addDays, formatDate } from "../utils/id";
 
@@ -149,7 +150,35 @@ export async function memoryRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/memories/template", { preHandler: [app.authenticate] }, async () => ({
     name: "MEMORY.md",
     template: MEMORY_TEMPLATE,
+    sections: [...PROFILE_SECTIONS],
   }));
+
+  /** 记忆 + 用户画像模板（USER.md 的骨架，AI 生成与用户编辑都以它为准）。 */
+  app.get("/api/memories/profile-template", { preHandler: [app.authenticate] }, async () => ({
+    name: PROFILE_FILE,
+    template: PROFILE_TEMPLATE,
+    sections: [...PROFILE_SECTIONS],
+  }));
+
+  /**
+   * 按模板刷新用户画像：AI 主写，用户改过的行保留。
+   * preview 默认 true，只返回结果供预览；传 false 才写盘。
+   */
+  app.post("/api/memories/profile-template/apply", { preHandler: [app.authenticate] }, async (request, reply) => {
+    const body = request.body as { personaId?: string; userId?: string; preview?: boolean } | undefined;
+    if (!body?.personaId || !body?.userId) {
+      return reply.code(400).send({ error: "bad_request", message: "personaId / userId 必填" });
+    }
+    const idError = invalidPathIds(body.personaId, body.userId);
+    if (idError) return reply.code(400).send({ error: "bad_request", message: idError });
+    const persona = personaRepo.find(body.personaId);
+    if (!persona) return reply.code(404).send({ error: "not_found", message: "角色不存在" });
+    const result = await refreshProfileTemplate(persona, body.userId, { preview: body.preview !== false });
+    if (!result.ok && !result.content) {
+      return reply.code(502).send({ error: "upstream_error", message: result.reason ?? "生成失败" });
+    }
+    return { name: PROFILE_FILE, preview: body.preview !== false, ...result };
+  });
 
   /**
    * 用 AI 按固定模板整理记忆文件。

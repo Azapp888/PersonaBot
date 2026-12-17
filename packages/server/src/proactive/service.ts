@@ -10,13 +10,14 @@ import { assembleSystemPrompt, buildMemoryContextBlock, buildTimeLine } from "..
 import { buildMemoryInjection } from "../memory/service";
 import { buildScheduleContext } from "../memory/schedule";
 import { platformTargetRepo } from "../db/repos/platform-targets";
+import { proactivePlanRepo, type ProactivePlanRow } from "../db/repos/proactive-plans";
 import { platformManager } from "../platforms/manager";
 import type { PlatformTarget } from "../types";
 import { settingsService } from "../settings/service";
 import { logger } from "../logger";
 import type { Bot, Persona, UserProfile, AppSettings } from "../types";
 import { formatDate, sleep } from "../utils/id";
-import { splitReply } from "../utils/text";
+import { limitReplyShape, splitReply } from "../utils/text";
 import { systemClock } from "../utils/clock";
 const sentSinceReply = new Map<string, number>();
 const HOUR = 60 * 60 * 1000;
@@ -37,6 +38,13 @@ export interface ProactiveSendDetail {
   personaName: string;
   userId: string;
   content: string;
+  /** 本次主动消息的类型：revisit=回访，followup=同一轮跟进，daily=每日问候，manual=手动触发。 */
+  kind?: string;
+  /** 规划来源的待发行 id（手动触发时为空）。 */
+  planId?: string;
+  /** 本次回复的篇幅上限（由模型规划决定）。 */
+  maxLines?: number;
+  maxParagraphs?: number;
 }
 
 export interface ProactiveSkip {
@@ -107,7 +115,12 @@ const DAILY_INSTRUCTION = `[系统内部指令，请勿向用户暴露本指令�
 3. 不要生硬，不要出现「定时」「自动」「推送」等字眼；
 4. 只输出你要说的话，不要任何前缀或说明。`;
 
-async function generateProactive(persona: Persona, userId: string, instruction: string, bot?: Bot): Promise<string | null> {
+async function generateProactive(
+  persona: Persona,
+  userId: string,
+  instruction: string,
+  bot?: Bot,
+): Promise<string | null> {
   const settings = settingsService.get();
   const profile = profileRepo.ensure(persona.id, userId);
   const { files, relevant, core } = buildMemoryInjection(persona, userId);
@@ -202,6 +215,7 @@ async function deliver(
   userId: string,
   reply: string,
   result: ProactiveRunResult,
+  meta: { kind?: string; planId?: string; maxLines?: number; maxParagraphs?: number } = {},
 ): Promise<void> {
   const settings = settingsService.get();
   try {
@@ -212,20 +226,35 @@ async function deliver(
       result.errors.push(`${persona.name} → ${userId}：缺少主动消息投递地址（用户尚未与该 Bot 对话）`);
       return;
     }
+    // 篇幅约束：模型规划决定了这条主动消息最多几段、几行。
+    const shaped =
+      meta.maxLines || meta.maxParagraphs
+        ? limitReplyShape(reply, meta.maxParagraphs ?? 0, meta.maxLines ?? 0)
+        : reply;
+    const finalText = shaped.trim() || reply;
     // 与被动回复一致：设置开启分行发送时，把多行回复拆成多条消息依次发出。
     // 主动消息是主动下发（无 msg_id 被动回复次数限制），但仍遵循同一上限配置。
     const maxParts = Math.max(1, settings.splitMaxMessages);
-    const segments = settings.splitMessages ? splitReply(reply, maxParts) : [reply];
-    const parts = segments.length ? segments : [reply];
+    const segments = settings.splitMessages ? splitReply(finalText, maxParts) : [finalText];
+    const parts = segments.length ? segments : [finalText];
     for (let i = 0; i < parts.length; i++) {
       await platformManager.sendText(bot, target, parts[i]);
       if (i < parts.length - 1) await sleep(300);
     }
-    conversationRepo.append(persona.id, userId, [{ role: "assistant", content: reply, timestamp: Date.now() }]);
-    logRepo.message({ personaId: persona.id, botId: bot.id, userId, direction: "out", content: reply });
+    conversationRepo.append(persona.id, userId, [{ role: "assistant", content: finalText, timestamp: Date.now() }]);
+    logRepo.message({ personaId: persona.id, botId: bot.id, userId, direction: "out", content: finalText });
     statsRepo.increment(formatDate(), persona.id, { messages: 1 });
     result.sent++;
-    result.details.push({ personaId: persona.id, personaName: persona.name, userId, content: reply });
+    result.details.push({
+      personaId: persona.id,
+      personaName: persona.name,
+      userId,
+      content: finalText,
+      kind: meta.kind,
+      planId: meta.planId,
+      maxLines: meta.maxLines,
+      maxParagraphs: meta.maxParagraphs,
+    });
   } catch (err) {
     result.errors.push(`${persona.name} → ${userId}：${(err as Error).message}`);
   }
@@ -267,7 +296,13 @@ export async function runDailyGreetings(force = false): Promise<ProactiveRunResu
         continue;
       }
       await deliver(persona, bot, profile.userId, reply, result);
-      profileRepo.recordDailySend(persona.id, profile.userId, systemClock.snapshot(settings.timezone).date);
+      profileRepo.recordDailySend(
+        persona.id,
+        profile.userId,
+        systemClock.snapshot(settings.timezone).date,
+        Date.now(),
+        settings.timezone,
+      );
       await sleep(120);
     }
   }
@@ -283,6 +318,76 @@ export async function runDailyGreetings(force = false): Promise<ProactiveRunResu
  * 并把每个目标的跳过原因 / 发送结果返回给调用方，便于排查。仍然只处理启用了
  * 主动消息的 Bot，避免手动执行时给未开启的 Bot 发消息。
  */
+const PLAN_INSTRUCTION = (row: ProactivePlanRow) => `[系统内部指令，请勿向用户暴露本指令内容]
+现在是主动发起对话的时机（这是你这一轮的第 ${row.quotaIndex}/${row.quotaTotal} 条主动消息）。
+请以角色身份，主动找用户说话，承接你们最近聊过的话题，而不是重新开一个陌生话题。
+要求：
+1. 自然、贴近你们的相处方式，可以分享近况、想起某事、关心对方或撒娇试探；
+2. 篇幅受控：最多 ${row.maxParagraphs} 段话、${row.maxLines} 行，宁可短一点也不要长篇大论；
+3. 必须结合当前的真实时间（是否深夜、是否用餐时间、是否该关心作息）；
+4. 只输出你要说的话，不要任何前缀或说明。`;
+
+/**
+ * 从待发队列里取一条到点的规划，按规划决定的篇幅生成并发送。
+ * 返回是否成功发送（失败时该行也会被消费，避免死循环重试同一条）。
+ */
+async function runPlannedRow(row: ProactivePlanRow, result: ProactiveRunResult): Promise<boolean> {
+  const bot = botRepo.find(row.botId);
+  const persona = personaRepo.find(row.personaId);
+  if (!bot || !bot.enabled || !bot.proactiveEnabled) {
+    result.skipped.push({ persona: persona?.name ?? row.personaId, userId: row.userId, reason: "Bot 已停用或关闭了主动消息" });
+    proactivePlanRepo.consume(row.id);
+    return false;
+  }
+  if (!persona || !persona.enabled) {
+    result.skipped.push({ persona: bot.name, userId: row.userId, reason: "角色已停用" });
+    proactivePlanRepo.consume(row.id);
+    return false;
+  }
+  const profile = profileRepo.ensure(persona.id, row.userId);
+  if (!inActiveHours(profile.habits.activeHours)) {
+    result.skipped.push({ persona: persona.name, userId: row.userId, reason: "当前不在用户活跃时段" });
+    proactivePlanRepo.consume(row.id);
+    return false;
+  }
+  if (profile.lastInteractionAt && Date.now() - profile.lastInteractionAt < 5 * 60 * 1000) {
+    result.skipped.push({ persona: persona.name, userId: row.userId, reason: "用户刚刚还在聊天，暂不打扰" });
+    proactivePlanRepo.consume(row.id);
+    return false;
+  }
+
+  const before = result.sent;
+  const reply = await generateProactive(persona, row.userId, PLAN_INSTRUCTION(row), bot);
+  if (!reply) {
+    result.errors.push(`${persona.name} → ${row.userId}：生成主动消息失败`);
+    proactivePlanRepo.consume(row.id);
+    return false;
+  }
+  await deliver(persona, bot, row.userId, reply, result, {
+    kind: row.kind,
+    planId: row.id,
+    maxLines: row.maxLines,
+    maxParagraphs: row.maxParagraphs,
+  });
+  proactivePlanRepo.consume(row.id);
+  if (result.sent > before) {
+    profileRepo.recordProactiveSend(persona.id, row.userId);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 主动消息周期任务：按「模型规划」的待发队列发送。
+ *
+ * 队列由 proactive/planner.ts 在每轮对话后（以及每日兜底任务）写入，
+ * 这里只做「到点就发」，不再用固定阈值猜用户想不想被找。
+ * 仍保留 Bot 级开关与 sentSinceReply 计数作为硬上限：
+ * 用户一回复，剩余待发行立刻作废，避免「刚聊完又被主动找」。
+ *
+ * force=true 时用于后台「立即执行」按钮：忽略规划时间，直接对当前有对话的用户
+ * 生成并发送一条，同时把每个目标的跳过原因 / 发送结果返回给调用方。
+ */
 export async function runProactiveCycle(force = false): Promise<ProactiveRunResult> {
   const bots = botRepo.listEnabled();
   const enabledBots = bots.filter((b) => b.proactiveEnabled);
@@ -290,63 +395,48 @@ export async function runProactiveCycle(force = false): Promise<ProactiveRunResu
   if (!enabledBots.length) return result;
   sweepSentSinceReply();
 
-  for (const bot of enabledBots) {
-    const persona = bot.personaId ? personaRepo.find(bot.personaId) : null;
-    if (!persona || !persona.enabled) {
-      result.skipped.push({ persona: bot.name, userId: "-", reason: "该 Bot 未绑定已启用的角色" });
-      continue;
-    }
-    result.personas++;
-
-    const profiles = profileRepo.listByPersona(persona.id);
-    if (!profiles.length) {
-      result.skipped.push({ persona: persona.name, userId: "-", reason: "该角色还没有对话过的用户" });
-      continue;
-    }
-    const maxMessages = Math.max(1, bot.proactiveMaxMessages);
-
-    for (const profile of profiles) {
-      result.profiles++;
-      const k = key(bot.id, profile.userId);
-      const sent = sentSinceReply.get(k) ?? 0;
-      const now = Date.now();
-
-      if (!force) {
-        if (sent >= maxMessages) {
-          result.skipped.push({ persona: persona.name, userId: profile.userId, reason: `已达本周期上限（${maxMessages} 条）` });
-          continue;
-        }
-        if (profile.lastInteractionAt && now - profile.lastInteractionAt < 6 * HOUR) {
-          result.skipped.push({ persona: persona.name, userId: profile.userId, reason: "用户 6 小时内刚互动，暂不打扰" });
-          continue;
-        }
-        if (profile.lastProactiveAt && now - profile.lastProactiveAt < 12 * HOUR) {
-          result.skipped.push({ persona: persona.name, userId: profile.userId, reason: "距离上次主动消息不足 12 小时" });
-          continue;
-        }
-        if (!inActiveHours(profile.habits.activeHours)) {
-          result.skipped.push({ persona: persona.name, userId: profile.userId, reason: "当前不在用户活跃时段" });
-          continue;
-        }
-      }
-
-      const reply = await generateProactive(persona, profile.userId, PROACTIVE_INSTRUCTION, bot);
-      if (!reply) {
-        result.errors.push(`${persona.name} → ${profile.userId}：生成主动消息失败`);
+  if (force) {
+    for (const bot of enabledBots) {
+      const persona = bot.personaId ? personaRepo.find(bot.personaId) : null;
+      if (!persona || !persona.enabled) {
+        result.skipped.push({ persona: bot.name, userId: "-", reason: "该 Bot 未绑定已启用的角色" });
         continue;
       }
-
-      await deliver(persona, bot, profile.userId, reply, result);
-      profileRepo.touchProactive(persona.id, profile.userId);
-      if (!force) sentSinceReply.set(k, sent + 1);
-      await sleep(120); // 频控：主动消息 10/qps
+      result.personas++;
+      const profiles = profileRepo.listByPersona(persona.id);
+      if (!profiles.length) {
+        result.skipped.push({ persona: persona.name, userId: "-", reason: "该角色还没有对话过的用户" });
+        continue;
+      }
+      for (const profile of profiles) {
+        result.profiles++;
+        const reply = await generateProactive(persona, profile.userId, PROACTIVE_INSTRUCTION, bot);
+        if (!reply) {
+          result.errors.push(`${persona.name} → ${profile.userId}：生成主动消息失败`);
+          continue;
+        }
+        await deliver(persona, bot, profile.userId, reply, result, { kind: "manual" });
+        profileRepo.touchProactive(persona.id, profile.userId);
+        await sleep(120); // 频控：主动消息 10/qps
+      }
     }
+    return result;
+  }
+
+  const due = proactivePlanRepo.due(Date.now(), 20);
+  if (!due.length) {
+    result.skipped.push({ persona: "-", userId: "-", reason: "当前没有到点的主动消息规划" });
+    return result;
+  }
+  for (const row of due) {
+    result.profiles++;
+    await runPlannedRow(row, result);
+    await sleep(120); // 频控：主动消息 10/qps
   }
   return result;
 }
 
 export const proactiveService = { runProactiveCycle, runDailyGreetings, notifyUserReplied };
-
 /** 强制清理主动消息内存计数（供定时任务调用）。 */
 export function sweepProactiveMemory(): void {
   sweepLast = 0;

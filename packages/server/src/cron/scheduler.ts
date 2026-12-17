@@ -16,10 +16,13 @@ import {
   generateThreeDayMemory,
 } from "../memory/summarizer";
 import { runProactiveCycle, runDailyGreetings, sweepProactiveMemory } from "../proactive/service";
+import { planProactiveForAll } from "../proactive/planner";
+import { proactivePlanRepo } from "../db/repos/proactive-plans";
 import { appendDailyMemoryToFiles, pruneDailyMemories } from "../memory/service";
 import { generateDailySchedule } from "../memory/schedule";
 
 const tasks: ScheduledTask[] = [];
+const HOUR_MS = 60 * 60 * 1000;
 
 async function forEachUser(personaId: string, fn: (personaId: string, userId: string) => Promise<void>): Promise<void> {
   const persona = personaRepo.find(personaId);
@@ -151,8 +154,22 @@ export function startScheduler(): void {
   tasks.push(schedule("0 3 1 * *", () => void runMonthlyMemories()));
   // Token 刷新：每天 04:00
   tasks.push(schedule("0 4 * * *", () => void platformManager.refreshTokens()));
-  // 主动消息：每 30 分钟一次
+  // 主动消息：每 30 分钟检查一次「到点的规划」（规划由每轮对话后的 planner 写入）
   tasks.push(schedule("*/30 * * * *", () => void runProactiveCycle()));
+  // 主动规划兜底：每天 23:30 统一重排一次（覆盖当天没有触发规划的用户，如长时间未回复）
+  tasks.push(
+    schedule("30 23 * * *", () => {
+      if (!settingsService.get().proactiveSmartPlanEnabled) return;
+      void planProactiveForAll().catch((err) => logger.warn({ err: err.message }, "daily proactive planning failed"));
+    }),
+  );
+  // 主动规划历史清理：每天 04:40 删除 7 天前的队列行，避免表无限增长
+  tasks.push(
+    schedule("40 4 * * *", () => {
+      const removed = proactivePlanRepo.prune(Date.now() - 7 * 24 * HOUR_MS);
+      if (removed) logger.info({ removed }, "pruned old proactive plans");
+    }),
+  );
   // 每日问候：每 15 分钟检查一次，命中用户活跃时段且当天未发时发送
   tasks.push(schedule("*/15 * * * *", () => void runDailyGreetings()));
   // 内存清理：每天 04:30 清理主动消息内存计数（防止长期运行内存增长）

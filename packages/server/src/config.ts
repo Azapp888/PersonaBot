@@ -175,6 +175,12 @@ export const config = {
     scheduleEnabled: true,
     // 每日生成日程的小时（0-23）
     scheduleGenerateHour: num("SCHEDULE_GENERATE_HOUR", 0),
+    // 主动消息智能规划：由全局模型按近期热度决定下次主动时间 / 条数 / 每条的篇幅
+    proactiveSmartPlanEnabled: str("PROACTIVE_SMART_PLAN", "true") !== "false",
+    proactivePlanWindowHours: num("PROACTIVE_PLAN_WINDOW_HOURS", 72),
+    proactivePlanMinGapMinutes: num("PROACTIVE_PLAN_MIN_GAP_MINUTES", 30),
+    proactivePlanMaxGapHours: num("PROACTIVE_PLAN_MAX_GAP_HOURS", 48),
+    proactivePlanMaxQuota: num("PROACTIVE_PLAN_MAX_QUOTA", 6),
     // 一键更新：展示用仓库地址与跟踪分支（实际更新以本地 git remote.origin 为准）
     updateRepoUrl: str("UPDATE_REPO_URL", "https://github.com/Azapp888/PersonaBot"),
     updateBranch: str("UPDATE_BRANCH", "main"),
@@ -182,6 +188,8 @@ export const config = {
     sessionTimeoutMinutes: num("SESSION_TIMEOUT_MINUTES", 30),
     // 主模型不支持读图时，用该视觉副模型把图片转述为文本（models 表 id）；留空自动选择
     visionFallbackModelId: str("VISION_FALLBACK_MODEL_ID", ""),
+    // 全局模型：记忆总结 / 上下文压缩 / 日程 / 画像 / 主动规划等后台任务统一使用（models 表 id）；留空回退首个启用模型
+    globalModelId: str("GLOBAL_MODEL_ID", ""),
     // 每日 token 预算（0 表示不限制），以及超限策略 block|degrade
     tokenDailyBudget: num("TOKEN_DAILY_BUDGET", 0),
     tokenBudgetAction: str("TOKEN_BUDGET_ACTION", "block"),

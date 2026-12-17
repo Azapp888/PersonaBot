@@ -5,6 +5,12 @@ import { config } from "../config";
 import { sysLog } from "../logging";
 import { assertHttpUrl } from "../utils/url";
 import { auditFromRequest } from "../audit/log";
+import { plannerBounds, planProactiveForAll, planProactiveForUser } from "../proactive/planner";
+import { proactivePlanRepo } from "../db/repos/proactive-plans";
+import { profileRepo } from "../db/repos/profiles";
+import { personaRepo } from "../db/repos/personas";
+import { botRepo } from "../db/repos/bots";
+import { userIdentityRepo } from "../db/repos/user-identities";
 import type { AppSettings } from "../types";
 
 /** 需要按 URL 校验的设置项。 */
@@ -125,5 +131,76 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       logDir: config.logDir,
       cachePolicy: "System Prompt 前缀稳定 + 只追加会话 + 摘要追加末尾",
     };
+  });
+
+  // 主动消息规划：后台展示「每个用户下次什么时候被主动找、按什么篇幅」，并支持手动重新规划。
+  app.get("/api/system/proactive/plans", { preHandler: [app.authenticate] }, async () => {
+    const bounds = plannerBounds();
+    const pending = proactivePlanRepo.listPending(undefined, 200).map((row) => {
+      const persona = personaRepo.find(row.personaId);
+      const identity = userIdentityRepo.find(row.personaId, row.userId);
+      return {
+        id: row.id,
+        personaId: row.personaId,
+        personaName: persona?.name ?? null,
+        botId: row.botId,
+        userId: row.userId,
+        nickname: identity?.nickname || null,
+        dueAt: row.dueAt,
+        kind: row.kind,
+        quotaIndex: row.quotaIndex,
+        quotaTotal: row.quotaTotal,
+        maxLines: row.maxLines,
+        maxParagraphs: row.maxParagraphs,
+        heat: row.heat,
+        reason: row.reason,
+        createdAt: row.createdAt,
+      };
+    });
+    const profiles = personaRepo
+      .listEnabled()
+      .flatMap((persona) =>
+        profileRepo
+          .listByPersona(persona.id)
+          .filter((p) => p.proactivePlan || p.nextProactiveAt)
+          .map((p) => ({
+            personaId: persona.id,
+            personaName: persona.name,
+            userId: p.userId,
+            nextProactiveAt: p.nextProactiveAt,
+            quota: p.proactiveQuota,
+            sent: p.proactiveSent,
+            plan: p.proactivePlan,
+          })),
+      );
+    return { bounds, pending, profiles };
+  });
+
+  app.post("/api/system/proactive/plan", { preHandler: [app.authenticate] }, async (request) => {
+    // 手动重新规划：body 可带 personaId/userId 只规划一个用户，否则全部重排。
+    const body = (request.body ?? {}) as { personaId?: string; userId?: string; force?: boolean };
+    if (body.personaId && body.userId) {
+      const persona = personaRepo.find(body.personaId);
+      if (!persona) return { ok: false, reason: "角色不存在" };
+      const bot = botRepo.listEnabled().find((b) => b.personaId === persona.id);
+      if (!bot) return { ok: false, reason: "该角色没有绑定已启用的 Bot" };
+      const outcome = await planProactiveForUser(persona, body.userId, bot, { force: true });
+      return { ok: outcome.planned, ...outcome };
+    }
+    const result = await planProactiveForAll({ force: body.force !== false });
+    return { ok: true, ...result };
+  });
+
+  app.post("/api/system/proactive/reset", { preHandler: [app.authenticate] }, async (request) => {
+    // 清空规划（调试/换话题时用）：body 带 personaId+userId 清一个，否则清全部待发行。
+    const body = (request.body ?? {}) as { personaId?: string; userId?: string };
+    if (body.personaId && body.userId) {
+      const removed = proactivePlanRepo.dropPendingForUser(body.personaId, body.userId);
+      profileRepo.clearPlan(body.personaId, body.userId);
+      return { ok: true, removed };
+    }
+    const pending = proactivePlanRepo.listPending(undefined, 1000);
+    for (const row of pending) proactivePlanRepo.dropPendingForUser(row.personaId, row.userId);
+    return { ok: true, removed: pending.length };
   });
 }

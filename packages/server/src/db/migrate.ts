@@ -394,6 +394,39 @@ ALTER TABLE providers ADD COLUMN headers TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE models ADD COLUMN headers TEXT NOT NULL DEFAULT '{}';
 `,
   },
+  {
+    id: "022_proactive_plan",
+    // 主动消息智能规划：模型决定下一次主动发消息的时间、条数，以及每条回复的行/段上限。
+    // - user_profiles 上按用户保存当前规划与配额计数；
+    // - proactive_plans 是「待发队列」：一行 = 一条已规划好时间、等着被调度器发出的主动消息，
+    //   发送成功后置 consumed_at，规划失败/过期可直接删除而不影响其它行。
+    sql: `
+ALTER TABLE user_profiles ADD COLUMN next_proactive_at INTEGER;
+ALTER TABLE user_profiles ADD COLUMN proactive_quota INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN proactive_sent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN proactive_plan TEXT;
+ALTER TABLE user_profiles ADD COLUMN last_daily_tz TEXT;
+
+CREATE TABLE IF NOT EXISTS proactive_plans (
+  id TEXT PRIMARY KEY,
+  persona_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'revisit',
+  quota_index INTEGER NOT NULL DEFAULT 1,
+  quota_total INTEGER NOT NULL DEFAULT 1,
+  max_paragraphs INTEGER NOT NULL DEFAULT 2,
+  max_lines INTEGER NOT NULL DEFAULT 6,
+  heat INTEGER NOT NULL DEFAULT 5,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  consumed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_plans_due ON proactive_plans(consumed_at, due_at);
+CREATE INDEX IF NOT EXISTS idx_proactive_plans_user ON proactive_plans(persona_id, user_id, due_at);
+`,
+  },
 ];
 
 export function runMigrations(database?: Database.Database): void {

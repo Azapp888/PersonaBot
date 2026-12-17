@@ -387,9 +387,21 @@ export interface AppSettings {
   realtimeFactEnabled: boolean;
   scheduleEnabled: boolean;
   scheduleGenerateHour: number;
+  /** 主动消息智能规划：由全局模型按近期热度决定下次主动时间 / 条数 / 篇幅。 */
+  proactiveSmartPlanEnabled: boolean;
+  /** 规划参考的近期聊天窗口（小时）。 */
+  proactivePlanWindowHours: number;
+  /** 两次主动消息的最短间隔（分钟）。 */
+  proactivePlanMinGapMinutes: number;
+  /** 两次主动消息的最长间隔（小时）。 */
+  proactivePlanMaxGapHours: number;
+  /** 模型单次可决定的主动消息条数上限。 */
+  proactivePlanMaxQuota: number;
   updateRepoUrl: string;
   updateBranch: string;
   visionFallbackModelId: string;
+  /** 全局模型（models 表 id）：记忆总结 / 上下文压缩 / 日程 / 画像 / 主动规划等后台任务统一使用。 */
+  globalModelId: string;
   /** 每日 token 预算：0 表示不限制。 */
   tokenDailyBudget: number;
   /** 超预算策略：block=本地拒答，degrade=切换到降级模型。 */
@@ -477,6 +489,50 @@ export interface UpdateStep {
   name: string;
   ok: boolean;
   output: string;
+}
+
+/** 主动消息规划：某条已排好时间、等待发送的主动消息。 */
+export interface ProactivePlanItem {
+  id: string;
+  personaId: string;
+  personaName: string | null;
+  botId: string;
+  userId: string;
+  nickname: string | null;
+  dueAt: number;
+  kind: string;
+  quotaIndex: number;
+  quotaTotal: number;
+  maxLines: number;
+  maxParagraphs: number;
+  heat: number;
+  reason: string;
+  createdAt: number;
+}
+
+/** 主动消息规划：按用户聚合的当前配额与模型给出的计划。 */
+export interface ProactivePlanProfile {
+  personaId: string;
+  personaName: string;
+  userId: string;
+  nextProactiveAt: number | null;
+  quota: number;
+  sent: number;
+  plan: {
+    nextAt: number;
+    heat: number;
+    quota: number;
+    maxParagraphs: number;
+    maxLines: number;
+    reason: string;
+    plannedAt: number;
+  } | null;
+}
+
+export interface ProactivePlansResponse {
+  bounds: { minGapMinutes: number; maxGapHours: number; maxQuota: number };
+  pending: ProactivePlanItem[];
+  profiles: ProactivePlanProfile[];
 }
 
 export interface UpdateResult {

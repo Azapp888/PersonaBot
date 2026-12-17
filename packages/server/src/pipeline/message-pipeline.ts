@@ -18,8 +18,10 @@ import { buildMemoryInjection, syncMemoryFiles } from "../memory/service";
 import { extractUserHabits } from "../memory/profile";
 import { captureRealtimeFacts } from "../memory/realtime";
 import { buildScheduleContext } from "../memory/schedule";
+import { refreshProfileTemplate } from "../memory/profile-template";
 import { generatePainting, canPaint, type PaintingResult } from "../painting/service";
 import { notifyUserReplied } from "../proactive/service";
+import { planProactiveForUser, onUserRepliedResetPlanning } from "../proactive/planner";
 import { platformManager } from "../platforms/manager";
 import { fallbackTarget } from "../platforms/util";
 import { settingsService } from "../settings/service";
@@ -655,8 +657,17 @@ export async function generateReply(
     // 实时记忆：命中重要信息时立即落库（异步，不阻塞回复），下一轮即可想起
     void captureRealtimeFacts(persona, userId, userText, reply).catch(() => undefined);
 
-    // 异步更新用户画像，不阻塞回复
+    // 异步更新用户画像，不阻塞回复；画像字段更新后会顺带按模板刷新 USER.md。
     void extractUserHabits(persona, userId).catch(() => undefined);
+    // 记忆 + 画像模板实时更新：每轮对话后按模板重写（AI 主写，用户改过的行保留），
+    // 节流由 refreshProfileTemplate 内部的规划时间控制，失败只记日志。
+    void refreshProfileTemplate(persona, userId).catch(() => undefined);
+
+    // 主动消息智能规划：聊完这一轮后，让全局模型决定下一次主动找用户的时间 / 条数 / 篇幅。
+    // 同样异步执行，失败只记日志，绝不影响本轮回复。
+    if (boundBot?.proactiveEnabled) {
+      void planProactiveForUser(persona, userId, boundBot).catch(() => undefined);
+    }
   }
 
   opts.onEvent?.({ type: "done", reply });
@@ -695,6 +706,8 @@ class MessagePipeline {
     }
     const key = `${bot.id}:${event.authorId}`;
     notifyUserReplied(bot.id, event.authorId);
+    // 用户一回复，之前排好的主动消息就作废（等下轮聊完再重新规划），避免刚聊完又被主动找。
+    if (bot.personaId) onUserRepliedResetPlanning(bot.personaId, event.authorId);
     let batch = this.batches.get(key);
     if (!batch) {
       batch = {
